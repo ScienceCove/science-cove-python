@@ -1,5 +1,4 @@
-"""Verifiable authorship and timestamping for research artifacts.
-"""
+"""Verifiable authorship and timestamping for research artifacts."""
 
 from importlib.metadata import version
 
