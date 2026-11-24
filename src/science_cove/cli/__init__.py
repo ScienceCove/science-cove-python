@@ -12,6 +12,7 @@ import typer
 from science_cove import __version__, config
 from science_cove.errors import ScienceCoveError
 from science_cove.keys import (
+    InvalidKeyError,
     Key,
     find_keys,
     fingerprint,
@@ -23,11 +24,13 @@ from science_cove.orcid import (
     InvalidOrcidError,
     OrcidUnreachableError,
     Profile,
+    fetch_listed_keys,
     fetch_profile,
     gen_bio_key_text,
     parse_orcid,
 )
 from science_cove.signing import KEY_NAMESPACE, sign, signature_public_key, verify
+from science_cove.timestamps import TimestampError, confirmed_time
 
 app = typer.Typer(
     name="sci-cove",
@@ -156,9 +159,7 @@ def init(
     stamped = config.update_proofs(root)[folder / "key-statement.sig.ots"] is not None
 
     _heading("Your Science Cove configuration")
-    known = [profile.name or "", ", ".join(profile.employers)] if profile else []
-    who = " - ".join(part for part in known if part)  # left out if unknown
-    typer.echo(f"ORCID iD     {orcid_id}" + (f" ({who})" if who else ""))
+    _orcid_line(orcid_id, profile)
     typer.echo(f"Key          {choice}")
     typer.echo(f"Fingerprint  {key_id}")
     timestamp = "pending (usually finalized within a few hours)" if stamped else "not yet"
@@ -232,6 +233,110 @@ def _choose_key() -> Path | _NewKey:
 def _describe(public_key: str) -> str:
     kind = "  (security key)" if public_key.startswith("sk-") else ""
     return fingerprint(public_key) + kind
+
+
+@app.command()
+def status() -> None:
+    """Check your setup, and finalize timestamps that are ready.
+
+    Exit code 0: all good; 1: something needs fixing; 2: waiting (a timestamp is
+    pending or ORCID couldn't be reached).
+    """
+    root = config.data_dir()
+    settings = config.load(root)
+    history = config.key_history(root)
+    if settings is None or not history:
+        raise ScienceCoveError("Not set up yet; run `sci-cove init`")
+    current = fingerprint(history[0].public_key)
+    problems = waiting = 0
+    comparison: list[str] = []
+
+    try:
+        profile = fetch_profile(settings.orcid)
+        listed = fetch_listed_keys(settings.orcid)
+    except OrcidUnreachableError as e:
+        profile, bio = None, f"couldn't check ({e})"
+        waiting += 1
+    except InvalidOrcidError as e:
+        profile, bio = None, f"PROBLEM: {e}"
+        problems += 1
+    else:
+        # The bio must list exactly the keys in the keys folder, each with its status.
+        on_disk = {fingerprint(k.public_key): k.replaced for k in history}
+        if listed != on_disk:
+            bio = "PROBLEM: doesn't match your keys (differences marked *)"
+            problems += 1
+            rows = [["", "Key", "On disk", "In ORCID bio"]]
+            for k in [*on_disk, *(k for k in listed if k not in on_disk)]:
+                disk, orcid = _key_state(on_disk, k), _key_state(listed, k)
+                rows.append(["" if disk == orcid else "*", k, disk, orcid])
+            comparison = [
+                *_table(rows),
+                "Paste the text from `sci-cove orcid` into your ORCID bio and set its",
+                "visibility to Everyone.",
+            ]
+        else:
+            bio = "lists your keys correctly"
+
+    try:
+        key = settings.key if key_fingerprint(settings.key) == current else None
+        key_line = str(settings.key) if key else f"PROBLEM: {settings.key} is a different key"
+    except InvalidKeyError as e:
+        key, key_line = None, f"PROBLEM: {e}"
+    problems += key is None
+
+    proof_file = config.key_folder(root, history[0].adopted) / "key-statement.sig.ots"
+    try:
+        blocks = config.update_proofs(root)[proof_file]
+        when = confirmed_time(proof_file.read_bytes()) if blocks else None
+    except TimestampError as e:
+        timestamp = f"PROBLEM: {e}"
+        problems += 1
+    else:
+        if blocks is None:
+            timestamp = "not yet (couldn't reach the timestamp calendars)"
+        elif not blocks:
+            timestamp = "pending (usually finalized within a few hours)"
+        elif when is None:
+            timestamp = "finalized, but couldn't be checked (explorers unreachable)"
+        else:
+            timestamp = f"finalized at {when:%Y-%m-%d %H:%M} UTC (± 2 hours)"
+        waiting += when is None
+
+    _heading("Your Science Cove status")
+    _orcid_line(settings.orcid, profile)
+    typer.echo(f"Key          {key_line}")
+    typer.echo(f"Fingerprint  {current}")
+    typer.echo(f"ORCID bio    {bio}")
+    for line in comparison:
+        typer.echo(f"  {line}")
+    typer.echo(f"Timestamp    {timestamp}")
+    if problems or waiting:
+        raise typer.Exit(1 if problems else 2)
+
+
+def _table(rows: list[list[str]]) -> list[str]:
+    """``rows`` (the first is the header) as a table with ASCII rules."""
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    rule = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
+    lines = [
+        "| " + " | ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)) + " |"
+        for row in rows
+    ]
+    return [rule, lines[0], rule, *lines[1:], rule]
+
+
+def _key_state(keys: dict[str, str | None], key: str) -> str:
+    if key not in keys:
+        return "missing"
+    replaced = keys[key]
+    return f"replaced {replaced}" if replaced else "active"
+
+
+def _orcid_line(orcid_id: str, profile: Profile | None) -> None:
+    known = [profile.name or "", ", ".join(profile.employers)] if profile else []
+    who = " - ".join(part for part in known if part)  # left out if unknown
+    typer.echo(f"ORCID iD     {orcid_id}" + (f" ({who})" if who else ""))
 
 
 @app.command("orcid")

@@ -109,8 +109,12 @@ def test_update_proofs_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_update_proofs_confirmed_and_damaged(tmp_path: Path) -> None:
-    proof_file = signed_key_folder(tmp_path) / "key-statement.sig.ots"
+    folder = signed_key_folder(tmp_path)
+    proof_file = folder / "key-statement.sig.ots"
     proof_file.write_bytes((VECTORS / "confirmed.ots").read_bytes())  # already in Bitcoin
+    with pytest.raises(timestamps.TimestampError, match="a proof for something else"):
+        config.update_proofs(tmp_path)  # it doesn't prove this signature
+    (folder / "key-statement.sig").write_bytes((VECTORS / "confirmed.bin").read_bytes())
     assert config.update_proofs(tmp_path) == {proof_file: [953434, 953467, 953472]}
     proof_file.write_bytes(b"damaged")
     with pytest.raises(timestamps.TimestampError, match="not an OpenTimestamps proof"):

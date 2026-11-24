@@ -112,16 +112,15 @@ def _get(http: httpx.Client, orcid: str, section: str) -> Any:
     except httpx.HTTPError as e:
         raise OrcidUnreachableError(f"couldn't reach ORCID ({e})") from e
     if response.status_code == 404:
+        if _error_code(response) == 9041:  # the record has no public biography
+            return {}
         raise InvalidOrcidError(f"there is no ORCID record for {orcid}")
     if response.status_code == 301:  # a merged ("deprecated") record points to its primary
         primary = _ORCID.search(response.headers.get("location", ""))
         into = f"into {primary.group(1)}; use that iD" if primary else "into another record"
         raise InvalidOrcidError(f"ORCID iD {orcid} was merged {into}")
     if response.status_code == 409:  # closed by its owner, or locked by ORCID
-        try:
-            code = _dig(response.json(), "error-code")
-        except ValueError:
-            code = None
+        code = _error_code(response)
         state = {9044: "deactivated", 9018: "locked by ORCID"}.get(code or 0, "unavailable")
         raise InvalidOrcidError(f"ORCID record {orcid} is {state}")
     if response.status_code != 200:
@@ -130,6 +129,29 @@ def _get(http: httpx.Client, orcid: str, section: str) -> Any:
         return response.json()
     except ValueError as e:
         raise OrcidUnreachableError(f"ORCID sent an unreadable reply for {path}") from e
+
+
+def _error_code(response: httpx.Response) -> Any:
+    try:
+        return _dig(response.json(), "error-code")
+    except ValueError:
+        return None
+
+
+_BIO_KEY = re.compile(r"(SHA256:[A-Za-z0-9+/]{43}) adopted (\S+), (?:active|replaced (\S+))")
+
+
+def listed_keys(bio: str) -> dict[str, str | None]:
+    """The keys in a bio's Science Cove key list: fingerprint -> replaced time (None if
+    active). Other text in the bio is ignored."""
+    return {match.group(1): match.group(3) for match in _BIO_KEY.finditer(bio)}
+
+
+def fetch_listed_keys(orcid: str) -> dict[str, str | None]:
+    """The keys listed in ``orcid``'s public ORCID biography (see ``listed_keys``)."""
+    orcid = parse_orcid(orcid)
+    with httpx.Client(base_url=_API, headers={"Accept": "application/json"}, timeout=10) as http:
+        return listed_keys(_dig(_get(http, orcid, "biography"), "content") or "")
 
 
 def gen_bio_key_text(keys: Sequence[Key]) -> str:

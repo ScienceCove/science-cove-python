@@ -3,11 +3,12 @@
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
 
 import hashlib
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from opentimestamps.calendar import DEFAULT_CALENDAR_WHITELIST
-from opentimestamps.core.notary import PendingAttestation
+from opentimestamps.core.notary import BitcoinBlockHeaderAttestation, PendingAttestation
 from opentimestamps.core.op import OpSHA256
 from opentimestamps.core.serialize import BytesDeserializationContext
 from opentimestamps.core.timestamp import DetachedTimestampFile, Timestamp
@@ -19,6 +20,7 @@ from science_cove.timestamps import (
     _pending,  # pyright: ignore[reportPrivateUsage]
     _write,  # pyright: ignore[reportPrivateUsage]
     bitcoin_blocks,
+    confirmed_time,
     hash_matches,
     stamp,
     upgrade,
@@ -93,3 +95,32 @@ def test_upgrade_never_contacts_unknown_servers(monkeypatch: pytest.MonkeyPatch)
     proof = _write(detached)
     assert upgrade(proof) == proof
     assert contacted == []
+
+
+def test_confirmed_time() -> None:  # the real explorers
+    assert confirmed_time(CONFIRMED) == datetime(2026, 6, 12, 23, 9, 51, tzinfo=UTC)
+    assert confirmed_time(stamp(b"x")) is None  # pending
+
+
+def test_confirmed_time_rejects_a_wrong_block() -> None:
+    detached = read(CONFIRMED)  # claim a different, real block for every confirmation
+    for node in _nodes(detached.timestamp):
+        for attestation in list(node.attestations):
+            if isinstance(attestation, BitcoinBlockHeaderAttestation):
+                node.attestations.remove(attestation)
+                node.attestations.add(BitcoinBlockHeaderAttestation(attestation.height + 1))
+    with pytest.raises(TimestampError, match="doesn't match Bitcoin block"):
+        confirmed_time(_write(detached))
+
+
+def test_confirmed_time_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(timestamps, "EXPLORERS", [OFFLINE, "https://127.0.0.1:8"])
+    assert confirmed_time(CONFIRMED) is None  # can't check now; not a failure
+
+
+def _nodes(timestamp: Timestamp) -> list[Timestamp]:
+    """Every node in a proof's tree, starting with ``timestamp``."""
+    nodes = [timestamp]
+    for child in timestamp.ops.values():
+        nodes += _nodes(child)
+    return nodes

@@ -8,8 +8,10 @@ from science_cove.orcid import (
     OrcidUnreachableError,
     Profile,
     _profile,  # pyright: ignore[reportPrivateUsage]
+    fetch_listed_keys,
     fetch_profile,
     gen_bio_key_text,
+    listed_keys,
     parse_orcid,
 )
 
@@ -116,3 +118,23 @@ def test_profile_edge_cases() -> None:
         ("Brown University", "Miskatonic University"),
     )
     assert _profile({"name": None}, {}) == Profile(None, ())  # name not public
+
+
+def test_listed_keys() -> None:
+    a, b = fingerprint(KEY_A), fingerprint(KEY_B)
+    bio = (
+        "I study ferns.\n"
+        + gen_bio_key_text(
+            [
+                Key(KEY_A, "2026-11-23T18:00:00Z"),
+                Key(KEY_B, "2026-05-06T17:00:00Z", "2026-11-23T18:00:00Z"),
+            ]
+        )
+        + "SHA256:short adopted 2026-01-01T00:00:00Z, active\n"  # not a fingerprint
+    )
+    assert listed_keys(bio) == {a: None, b: "2026-11-23T18:00:00Z"}
+
+
+def test_fetch_listed_keys() -> None:  # the real ORCID API
+    assert fetch_listed_keys(CARBERRY) == {}  # a biography, but no Science Cove keys
+    assert fetch_listed_keys("0000-0002-6814-660X") == {}  # a real record with no biography

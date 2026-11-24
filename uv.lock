@@ -630,6 +630,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
     { name = "opentimestamps" },
+    { name = "python-bitcoinlib" },
     { name = "tomli-w" },
     { name = "typer" },
 ]
@@ -646,6 +647,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=42" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "opentimestamps", specifier = ">=0.4.5" },
+    { name = "python-bitcoinlib", specifier = ">=0.11" },
     { name = "tomli-w", specifier = ">=1.0" },
     { name = "typer", specifier = ">=0.15" },
 ]

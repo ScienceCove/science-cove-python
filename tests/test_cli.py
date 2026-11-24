@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import science_cove.cli
 from science_cove import __version__, config, timestamps
 from science_cove.cli import app
 from science_cove.errors import ScienceCoveError
@@ -52,6 +53,7 @@ print("typer" in sys.modules)
     assert out.stdout.strip() == "False"
 
 
+VECTORS = Path(__file__).parent / "vectors"
 REAL_CALENDARS = timestamps.CALENDARS  # before the home fixture switches them off
 INIT = ["init", "--orcid", "0000-0002-1825-0097", "--no-passphrase"]
 
@@ -282,3 +284,128 @@ def test_init_refuses_when_old_keys_remain(home: Path) -> None:
     assert isinstance(result.exception, ScienceCoveError)
     assert "move that folder to start over" in str(result.exception)
     assert len(config.key_history(home / ".sciencecove")) == 1  # nothing added
+
+
+@pytest.fixture
+def set_up(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``init`` done (calendars off), and a stand-in bio listing the new key as active."""
+    assert CliRunner().invoke(app, [*INIT, "--new-key", "-y"]).exit_code == 0
+    (key,) = config.key_history(home / ".sciencecove")
+    bio: dict[str, str | None] = {fingerprint(key.public_key): None}
+
+    def listed(orcid: str) -> dict[str, str | None]:  # stands in for the real ORCID bio
+        return bio
+
+    monkeypatch.setattr(science_cove.cli, "fetch_listed_keys", listed)
+    return home / ".sciencecove"
+
+
+def test_status_pending_timestamp(set_up: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(timestamps, "CALENDARS", REAL_CALENDARS)
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 2, result.output  # waiting
+    assert "lists your keys correctly" in result.output
+    assert "Timestamp    pending" in result.output  # stamped now: init had no calendars
+    (key,) = config.key_history(set_up)
+    assert (config.key_folder(set_up, key.adopted) / "key-statement.sig.ots").exists()
+
+
+def test_status_all_good(set_up: Path) -> None:  # the real explorers
+    # Swap in a real confirmed proof, and the bytes it proves as the "signature".
+    (key,) = config.key_history(set_up)
+    folder = config.key_folder(set_up, key.adopted)
+    (folder / "key-statement.sig").write_bytes((VECTORS / "confirmed.bin").read_bytes())
+    (folder / "key-statement.sig.ots").write_bytes((VECTORS / "confirmed.ots").read_bytes())
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert "finalized at 2026-06-12 23:09 UTC (± 2 hours)" in result.output
+    assert "Josiah Carberry" in result.output
+
+
+OTHER_KEY = fingerprint(
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+)
+
+
+@pytest.mark.parametrize(
+    ("bio", "expected_rows"),
+    [
+        ("empty", ["| * | {mine} | active | missing |"]),
+        ("replaced", ["| * | {mine} | active | replaced 2026-12-01T00:00:00Z |"]),
+        ("extra", ["| | {mine} | active | active |", "| * | {other} | missing | active |"]),
+    ],
+)
+def test_status_bio_problems(
+    set_up: Path, monkeypatch: pytest.MonkeyPatch, bio: str, expected_rows: list[str]
+) -> None:
+    (key,) = config.key_history(set_up)
+    mine = fingerprint(key.public_key)
+    bios: dict[str, dict[str, str | None]] = {
+        "empty": {},
+        "replaced": {mine: "2026-12-01T00:00:00Z"},
+        "extra": {mine: None, OTHER_KEY: None},
+    }
+
+    def listed(orcid: str) -> dict[str, str | None]:  # stands in for the real ORCID bio
+        return bios[bio]
+
+    monkeypatch.setattr(science_cove.cli, "fetch_listed_keys", listed)
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 1, result.output
+    assert "doesn't match your keys" in result.output
+    lines = [" ".join(line.split()) for line in result.output.splitlines()]  # ignore spacing
+    table = [line for line in lines if line.startswith("| ") and "SHA256:" in line]
+    assert table == [row.format(mine=mine, other=OTHER_KEY) for row in expected_rows]
+
+
+def test_status_key_file_moved(set_up: Path) -> None:
+    settings = config.load(set_up)
+    assert settings is not None
+    settings.key.rename(settings.key.with_name("moved"))
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 1, result.output
+    assert "Key          PROBLEM: couldn't read the key" in result.output
+
+
+def test_status_orcid_offline(set_up: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")  # offline: nothing listens there
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 2, result.output
+    assert "ORCID bio    couldn't check" in result.output
+
+
+def test_status_before_init(home: Path) -> None:
+    result = CliRunner().invoke(app, ["status"])
+    assert isinstance(result.exception, ScienceCoveError)
+    assert "Not set up yet" in str(result.exception)
+
+
+def test_status_orcid_record_unusable(set_up: Path) -> None:  # the real ORCID API
+    settings = config.load(set_up)
+    assert settings is not None
+    config.save(set_up, config.Config("0000-0001-6151-2200", settings.key))  # a merged record
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 1, result.output
+    assert "ORCID bio    PROBLEM: ORCID iD 0000-0001-6151-2200 was merged" in result.output
+
+
+def test_status_damaged_proof(set_up: Path) -> None:
+    (key,) = config.key_history(set_up)
+    (config.key_folder(set_up, key.adopted) / "key-statement.sig.ots").write_bytes(b"junk")
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 1, result.output
+    assert "Timestamp    PROBLEM: not an OpenTimestamps proof" in result.output
+
+
+def test_status_explorers_unreachable(set_up: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (key,) = config.key_history(set_up)
+    folder = config.key_folder(set_up, key.adopted)
+    (folder / "key-statement.sig").write_bytes((VECTORS / "confirmed.bin").read_bytes())
+    (folder / "key-statement.sig.ots").write_bytes((VECTORS / "confirmed.ots").read_bytes())
+    monkeypatch.setattr(timestamps, "EXPLORERS", ["https://127.0.0.1:9", "https://127.0.0.1:8"])
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 2, result.output  # waiting, not a problem
+    assert "finalized, but couldn't be checked (explorers unreachable)" in result.output

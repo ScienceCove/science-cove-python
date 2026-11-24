@@ -18,7 +18,7 @@ import tomli_w
 
 from science_cove.errors import ScienceCoveError
 from science_cove.keys import Key, read_public_key
-from science_cove.timestamps import TimestampError, bitcoin_blocks, stamp, upgrade
+from science_cove.timestamps import TimestampError, bitcoin_blocks, hash_matches, stamp, upgrade
 
 _FOLDER_TIME = "%Y%m%dT%H%M%SZ"
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -65,7 +65,12 @@ def update_proofs(root: Path) -> dict[Path, list[int] | None]:
         signature, proof_file = folder / "key-statement.sig", folder / "key-statement.sig.ots"
         if proof_file.exists():
             old = proof_file.read_bytes()
-            proof = upgrade(old)  # raises TimestampError if the file is damaged
+            if not hash_matches(old, signature.read_bytes()):  # raises if damaged
+                raise TimestampError(
+                    f"{proof_file} is a proof for something else"
+                    " (its hash doesn't match key-statement.sig)"
+                )
+            proof = upgrade(old)
         else:
             old = None
             try:

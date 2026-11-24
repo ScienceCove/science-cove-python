@@ -9,6 +9,7 @@ dependencies = [
     "cryptography>=42",
     "httpx>=0.27",
     "opentimestamps>=0.4.5",
+    "python-bitcoinlib>=0.11",
     "tomli-w>=1.0",
     "typer>=0.15",
 ]
