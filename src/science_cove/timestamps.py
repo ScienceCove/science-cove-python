@@ -40,8 +40,9 @@ class TimestampError(ScienceCoveError):
     """A proof couldn't be made or read."""
 
 
-def stamp(data: bytes, calendars: Sequence[str] = CALENDARS) -> bytes:
+def stamp(data: bytes, calendars: Sequence[str] | None = None) -> bytes:
     """A new, pending proof that ``data`` existed, from at least two calendars."""
+    calendars = CALENDARS if calendars is None else calendars
     proof = DetachedTimestampFile(OpSHA256(), Timestamp(hashlib.sha256(data).digest()))
     # 16 random bytes, as the ots client adds, so calendars learn nothing about ``data``.
     commitment = proof.timestamp.ops.add(OpAppend(os.urandom(16))).ops.add(OpSHA256())
@@ -78,6 +79,12 @@ def upgrade(proof: bytes) -> bytes:
         except Exception:  # not in Bitcoin yet, or unreachable: try again later
             continue
     return _write(detached)
+
+
+def hash_matches(proof: bytes, data: bytes) -> bool:
+    """Whether the SHA-256 recorded in ``proof`` is ``data``'s, i.e. the proof is for
+    exactly ``data``."""
+    return _read(proof).file_digest == hashlib.sha256(data).digest()
 
 
 def bitcoin_blocks(proof: bytes) -> list[int]:
