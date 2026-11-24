@@ -24,16 +24,14 @@ class Key:
     """One key in a researcher's key history. Times are UTC, e.g. 2026-11-23T18:00:00Z."""
 
     public_key: str  # "ssh-ed25519 AAAA..."
-    generated: str
+    adopted: str
     replaced: str | None = None  # signatures count only if timestamped before this
 
 
-def key_statement(orcid: str, key: str, generated: str) -> bytes:
+def key_statement(orcid: str, key: str, adopted: str) -> bytes:
     """The statement linking the key with fingerprint ``key`` to ``orcid``,
     signed in ``key@sciencecove.org``."""
-    return f"sciencecove-key: 1\norcid: {orcid}\nkey: {key}\ngenerated: {generated}\n".encode(
-        "ascii"
-    )
+    return f"sciencecove-key: 1\norcid: {orcid}\nkey: {key}\nadopted: {adopted}\n".encode("ascii")
 
 
 def read_public_key(path: Path) -> str:

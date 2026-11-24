@@ -51,9 +51,9 @@ def test_gen_bio_key_text() -> None:
     ]
     assert gen_bio_key_text(keys) == (
         "Science Cove keys (newest first):\n"
-        f"{fingerprint(a)} generated 2026-11-23T18:00:00Z, active\n"
-        f"{fingerprint(b)} generated 2026-05-06T17:00:00Z, replaced 2026-11-23T18:00:00Z\n"
-        f"{fingerprint(c)} generated 2025-01-01T00:00:00Z, replaced 2025-03-01T00:00:00Z\n"
+        f"{fingerprint(a)} adopted 2026-11-23T18:00:00Z, active\n"
+        f"{fingerprint(b)} adopted 2026-05-06T17:00:00Z, replaced 2026-11-23T18:00:00Z\n"
+        f"{fingerprint(c)} adopted 2025-01-01T00:00:00Z, replaced 2025-03-01T00:00:00Z\n"
     )
 
 

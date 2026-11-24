@@ -137,5 +137,5 @@ def gen_bio_key_text(keys: Sequence[Key]) -> str:
     lines = ["Science Cove keys (newest first):"]
     for key in keys:
         status = f"replaced {key.replaced}" if key.replaced else "active"
-        lines.append(f"{fingerprint(key.public_key)} generated {key.generated}, {status}")
+        lines.append(f"{fingerprint(key.public_key)} adopted {key.adopted}, {status}")
     return "\n".join(lines) + "\n"

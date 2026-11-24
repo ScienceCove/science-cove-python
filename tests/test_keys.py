@@ -95,7 +95,7 @@ def test_key_statement() -> None:
         b"sciencecove-key: 1\n"
         b"orcid: 0000-0002-1825-0097\n"
         b"key: SHA256:abc\n"
-        b"generated: 2026-11-23T18:00:00Z\n"
+        b"adopted: 2026-11-23T18:00:00Z\n"
     )
 
 
