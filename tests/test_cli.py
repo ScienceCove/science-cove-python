@@ -1,12 +1,18 @@
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
-from science_cove import __version__
+from science_cove import __version__, config, timestamps
 from science_cove.cli import app
+from science_cove.errors import ScienceCoveError
+from science_cove.keys import fingerprint, generate_key, key_statement
+from science_cove.orcid import gen_bio_key_text
+from science_cove.signing import KEY_NAMESPACE, verify
 
 
 def test_version() -> None:
@@ -34,7 +40,245 @@ def test_installed_command() -> None:
 
 
 def test_library_does_not_import_cli() -> None:
-    """``import science_cove`` must not pull in Typer or anything else CLI-only."""
-    code = "import sys, science_cove; print('typer' in sys.modules)"
+    """No library module (everything outside ``cli``) may pull in Typer."""
+    code = """
+import importlib, pkgutil, sys, science_cove
+for module in pkgutil.iter_modules(science_cove.__path__):
+    if module.name not in ("cli", "__main__"):
+        importlib.import_module("science_cove." + module.name)
+print("typer" in sys.modules)
+"""
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+REAL_CALENDARS = timestamps.CALENDARS  # before the home fixture switches them off
+INIT = ["init", "--orcid", "0000-0002-1825-0097", "--no-passphrase"]
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fake home folder, so the user's real ~/.ssh and ~/.sciencecove are never touched."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows
+    monkeypatch.setenv("COVE_DATA_DIR", str(tmp_path / ".sciencecove"))
+    monkeypatch.setattr(timestamps, "CALENDARS", [])  # fast: no timestamps unless a test asks
+    return tmp_path
+
+
+def test_init_new_key_and_orcid(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(timestamps, "CALENDARS", REAL_CALENDARS)
+    runner = CliRunner()
+    result = runner.invoke(app, INIT, input="1\ny\n")  # 1 = create a new key; approve
+    assert result.exit_code == 0, result.output
+    root = home / ".sciencecove"
+    (key,) = config.key_history(root)
+    folder = config.key_folder(root, key.adopted)
+    assert config.load(root) == config.Config("0000-0002-1825-0097", (folder / "key").resolve())
+    assert fingerprint(key.public_key) == fingerprint((folder / "key.pub").read_text())
+    assert "Josiah Carberry" in result.output
+    assert "Brown University" in result.output
+    assert gen_bio_key_text([key]) in result.output
+    assert "Timestamp    pending" in result.output
+
+    statement = (folder / "key-statement").read_bytes()
+    assert statement == key_statement(
+        "0000-0002-1825-0097", fingerprint(key.public_key), key.adopted
+    )
+    signature = (folder / "key-statement.sig").read_bytes()
+    assert verify(statement, signature, KEY_NAMESPACE, key.public_key)
+    proof = (folder / "key-statement.sig.ots").read_bytes()
+    assert timestamps.hash_matches(proof, signature)
+    assert timestamps.bitcoin_blocks(proof) == []
+
+    result = runner.invoke(app, ["orcid"])
+    assert result.exit_code == 0
+    assert gen_bio_key_text([key]) in result.output
+
+    result = runner.invoke(app, INIT, input="1\ny\n")
+    assert isinstance(result.exception, ScienceCoveError)  # already set up
+
+
+def test_init_choose_existing_ssh_key(home: Path) -> None:
+    existing = home / ".ssh" / "id_ed25519"
+    generate_key(existing, empty_passphrase=True)
+    result = CliRunner().invoke(app, INIT, input="3\ny\n")  # 3 = first existing key
+    assert result.exit_code == 0, result.output
+    assert str(existing) in result.output  # listed in the menu
+    root = home / ".sciencecove"
+    settings = config.load(root)
+    assert settings is not None
+    assert settings.key == existing.resolve()
+    (key,) = config.key_history(root)
+    folder = config.key_folder(root, key.adopted)
+    assert sorted(p.name for p in folder.iterdir()) == [  # no private key copied in
+        "key-statement",
+        "key-statement.sig",
+        "key.pub",
+    ]
+
+
+def test_init_enter_a_path(home: Path) -> None:
+    key = home / "elsewhere" / "k"
+    generate_key(key, empty_passphrase=True)
+    result = CliRunner().invoke(app, INIT, input="3\n~/elsewhere/k\ny\n")  # 3 = a path
+    assert result.exit_code == 0, result.output
+    settings = config.load(home / ".sciencecove")
+    assert settings is not None
+    assert settings.key == key.resolve()
+
+
+def test_init_stops_if_not_approved(home: Path) -> None:
+    result = CliRunner().invoke(app, INIT, input="1\nn\n")  # a new key, then "no"
+    assert result.exit_code == 1
+    assert "Josiah Carberry" in result.output  # the summary was shown
+    assert "new key, saved in" in result.output
+    assert not (home / ".sciencecove").exists()  # nothing created, not even the key
+
+
+@pytest.mark.parametrize(("answer", "exit_code"), [("y", 0), ("n", 1), ("", 1)])
+def test_init_offline_asks_to_continue(
+    home: Path, monkeypatch: pytest.MonkeyPatch, answer: str, exit_code: int
+) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")  # offline: nothing listens there
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    result = CliRunner().invoke(app, INIT, input=f"1\n{answer}\n")  # default: no
+    assert result.exit_code == exit_code, result.output
+    assert "can't be checked" in result.output
+    assert "couldn't check: ORCID unreachable" in result.output
+    assert (config.load(home / ".sciencecove") is not None) == (answer == "y")
+
+
+def test_init_without_timestamp_calendars(home: Path) -> None:
+    result = CliRunner().invoke(app, [*INIT, "--new-key", "--yes"])  # calendars switched off
+    assert result.exit_code == 0, result.output
+    assert "Timestamp    not yet" in result.output
+    assert "couldn't reach the timestamp calendars" in result.output
+    root = home / ".sciencecove"
+    (key,) = config.key_history(root)
+    assert not (config.key_folder(root, key.adopted) / "key-statement.sig.ots").exists()
+
+
+def test_init_all_options_no_questions(home: Path) -> None:
+    existing = home / "elsewhere" / "k"
+    generate_key(existing, empty_passphrase=True)
+    result = CliRunner().invoke(app, [*INIT, "--key", str(existing), "-y"], input="")
+    assert result.exit_code == 0, result.output
+    assert "Use this ORCID record and key?" not in result.output  # nothing asked
+    settings = config.load(home / ".sciencecove")
+    assert settings is not None
+    assert settings.key == existing.resolve()
+
+
+def test_init_one_key_option_only(home: Path) -> None:
+    result = CliRunner().invoke(app, [*INIT, "--new-key", "--new-security-key"])
+    assert isinstance(result.exception, ScienceCoveError)
+    assert "choose only one" in str(result.exception)
+    assert not (home / ".sciencecove").exists()
+
+
+def test_init_confirms_a_typed_orcid_before_the_key(home: Path) -> None:
+    typed = "0000-0002-1825-0097\ny\n1\ny\n"  # iD, "this is me", new key, approve
+    result = CliRunner().invoke(app, ["init", "--no-passphrase"], input=typed)
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert out.index("Josiah Carberry") < out.index("Is this you?") < out.index("Which key")
+
+
+def test_init_asks_again_for_a_bad_or_rejected_orcid(home: Path) -> None:
+    typed = (
+        "0000-0002-1825-0098\n"  # wrong check digit
+        "0000-0001-6151-2200\n"  # merged into another record
+        "0000-0002-1825-0097\nn\n"  # "not me"
+        "0000-0002-1825-0097\ny\n1\ny\n"  # accepted
+    )
+    result = CliRunner().invoke(app, ["init", "--no-passphrase"], input=typed)
+    assert result.exit_code == 0, result.output
+    assert "wrong check digit" in result.output
+    assert "merged into 0000-0003-3188-6273" in result.output
+    assert result.output.count("Is this you?") == 2
+    settings = config.load(home / ".sciencecove")
+    assert settings is not None
+    assert settings.orcid == "0000-0002-1825-0097"
+
+
+def test_init_rejects_key_that_cannot_sign(home: Path) -> None:
+    key = home / "k"
+    generate_key(key, empty_passphrase=True)
+    key.unlink()  # only the .pub is left
+    result = CliRunner().invoke(app, [*INIT, "--key", f"{key}.pub"], input="y\n")
+    assert isinstance(result.exception, ScienceCoveError)
+    assert config.load(home / ".sciencecove") is None  # nothing saved
+
+
+def test_init_rejects_bad_orcid(home: Path) -> None:
+    result = CliRunner().invoke(app, ["init", "--orcid", "0000-0002-1825-0098"])
+    assert isinstance(result.exception, ScienceCoveError)
+    assert not (home / ".sciencecove").exists()  # checked before choosing a key
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a shell script")
+def test_init_cleans_up_a_new_key_if_setup_fails(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = home / "failing-ssh-keygen"
+    script.write_text("#!/bin/sh\nexit 1\n")  # every ssh-keygen call fails
+    script.chmod(0o755)
+    monkeypatch.setenv("COVE_SSH_KEYGEN", str(script))
+    result = CliRunner().invoke(app, [*INIT, "--new-key", "-y"])
+    assert isinstance(result.exception, ScienceCoveError)
+    assert list((home / ".sciencecove" / "keys").glob("*")) == []  # no stray key left
+
+
+def test_init_refuses_wrong_key_type_before_asking(home: Path) -> None:
+    rsa = home / "rsa"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "rsa", "-b", "1024", "-N", "", "-f", str(rsa)], check=True
+    )
+    result = CliRunner().invoke(app, [*INIT, "--key", str(rsa)])
+    assert isinstance(result.exception, ScienceCoveError)
+    assert "RSA" in str(result.exception)
+    assert "Use this ORCID record and key?" not in result.output
+
+
+def test_init_rejects_a_menu_number_that_does_not_exist(home: Path) -> None:
+    result = CliRunner().invoke(app, INIT, input="9\n")
+    assert isinstance(result.exception, ScienceCoveError)
+    assert "no choice 9" in str(result.exception)
+
+
+def test_errors_are_printed_plainly(tmp_path: Path) -> None:
+    """The real command shows ``Error: ...`` and exits 1, with no traceback."""
+    env = {**os.environ, "COVE_DATA_DIR": str(tmp_path)}
+    out = subprocess.run(
+        [sys.executable, "-m", "science_cove", "orcid"], capture_output=True, text=True, env=env
+    )
+    assert out.returncode == 1
+    assert out.stderr == "Error: Not set up yet; run `sci-cove init`\n"
+
+
+def test_init_never_removes_a_folder_it_did_not_create(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    existing = home / ".sciencecove" / "keys" / "20261123T195801Z"
+    existing.mkdir(parents=True)
+    (existing / "key").write_text("an older key")
+
+    def same_second(root: Path, adopted: str) -> Path:  # a clash with an existing folder
+        return existing
+
+    monkeypatch.setattr(config, "key_folder", same_second)
+    result = CliRunner().invoke(app, [*INIT, "--new-key", "-y"])
+    assert isinstance(result.exception, ScienceCoveError)  # "already exists"
+    assert (existing / "key").read_text() == "an older key"
+
+
+def test_init_refuses_when_old_keys_remain(home: Path) -> None:
+    assert CliRunner().invoke(app, [*INIT, "--new-key", "-y"]).exit_code == 0
+    config.config_path(home / ".sciencecove").unlink()  # "start over", keeping keys/
+    result = CliRunner().invoke(app, [*INIT, "--new-key", "-y"])
+    assert isinstance(result.exception, ScienceCoveError)
+    assert "move that folder to start over" in str(result.exception)
+    assert len(config.key_history(home / ".sciencecove")) == 1  # nothing added

@@ -1,10 +1,33 @@
 """The ``sci-cove`` command line. The only module allowed to print or exit."""
 
+import shutil
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from science_cove import __version__
+from science_cove import __version__, config
+from science_cove.errors import ScienceCoveError
+from science_cove.keys import (
+    Key,
+    find_keys,
+    fingerprint,
+    generate_key,
+    key_fingerprint,
+    key_statement,
+)
+from science_cove.orcid import (
+    InvalidOrcidError,
+    OrcidUnreachableError,
+    Profile,
+    fetch_profile,
+    gen_bio_key_text,
+    parse_orcid,
+)
+from science_cove.signing import KEY_NAMESPACE, sign, signature_public_key, verify
 
 app = typer.Typer(
     name="sci-cove",
@@ -32,5 +55,212 @@ def root(
     """Verifiable authorship and timestamping for research artifacts."""
 
 
+@dataclass(frozen=True)
+class _NewKey:
+    """A key to create once the user approves."""
+
+    security_key: bool
+
+
+@app.command()
+def init(
+    orcid: Annotated[
+        str | None, typer.Option(help="e.g. 0000-0002-1825-0097; asked for if not given.")
+    ] = None,
+    key: Annotated[
+        Path | None,
+        typer.Option(
+            exists=True,
+            dir_okay=False,
+            help="Use this private key or security-key handle instead of choosing.",
+        ),
+    ] = None,
+    new_key: Annotated[
+        bool, typer.Option("--new-key", help="Create a new key instead of choosing.")
+    ] = False,
+    new_security_key: Annotated[
+        bool,
+        typer.Option(
+            "--new-security-key",
+            help="Create a new key on a security key (e.g. YubiKey) instead of choosing.",
+        ),
+    ] = False,
+    no_passphrase: Annotated[
+        bool, typer.Option(help="Don't protect a new key with a passphrase (not recommended).")
+    ] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Approve the summary without asking.")
+    ] = False,
+) -> None:
+    """Choose or make your signing key and link the public key to your ORCID iD."""
+    root = config.data_dir()
+    if config.load(root) is not None:
+        raise ScienceCoveError(f"already set up ({config.config_path(root)})")
+    if config.key_history(root):  # e.g. config.toml deleted to start over
+        raise ScienceCoveError(f"found keys in {root / 'keys'}; move that folder to start over")
+    if (key is not None) + new_key + new_security_key > 1:
+        raise ScienceCoveError("choose only one of --key, --new-key and --new-security-key")
+    if orcid is None:
+        orcid_id, profile = _ask_orcid(yes)
+    else:
+        orcid_id = parse_orcid(orcid)
+        profile = _lookup(orcid_id)
+    if key is not None:
+        choice: Path | _NewKey = key
+    elif new_key or new_security_key:
+        choice = _NewKey(security_key=new_security_key)
+    else:
+        choice = _choose_key()
+
+    # Nothing is created or saved until the user approves everything at once.
+    typer.echo(f"\nORCID iD     {orcid_id}")
+    _show_profile(profile)
+    if isinstance(choice, _NewKey):
+        kind = "new key on a security key" if choice.security_key else "new key"
+        typer.echo(f"Key          {kind}, saved in {root / 'keys'}")
+    else:
+        choice = choice.resolve()
+        typer.echo(f"Key          {choice}  {key_fingerprint(choice)}")  # checks it first
+    if not yes:
+        typer.confirm("Use this ORCID record and key?", default=profile is not None, abort=True)
+
+    adopted = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # now that it's approved
+    folder = config.key_folder(root, adopted)
+    created = isinstance(choice, _NewKey) and not folder.exists()  # only ever remove our own
+    try:
+        if isinstance(choice, _NewKey):
+            generate_key(
+                folder / "key", security_key=choice.security_key, empty_passphrase=no_passphrase
+            )
+            choice = (folder / "key").resolve()
+        key_id = key_fingerprint(choice)
+
+        # Signing the key statement also proves the key works before anything is saved.
+        # The full public key comes from the signature, as ssh-keygen and Git read it.
+        statement = key_statement(orcid_id, key_id, adopted)
+        signature = sign(statement, KEY_NAMESPACE, choice)
+        adopted_key = Key(signature_public_key(signature), adopted)
+        if fingerprint(adopted_key.public_key) != key_id or not verify(
+            statement, signature, KEY_NAMESPACE, adopted_key.public_key
+        ):
+            raise ScienceCoveError(f"{choice} signed, but not as {key_id}")
+    except BaseException:  # including Ctrl-C at a passphrase or touch prompt
+        if created:
+            shutil.rmtree(folder, ignore_errors=True)  # don't leave an unused private key
+        raise
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "key.pub").write_text(adopted_key.public_key + "\n", encoding="ascii")
+    (folder / "key-statement").write_bytes(statement)
+    (folder / "key-statement.sig").write_bytes(signature)  # written last: marks the key added
+    config.save(root, config.Config(orcid_id, choice))
+    stamped = config.update_proofs(root)[folder / "key-statement.sig.ots"] is not None
+
+    _heading("Your Science Cove configuration")
+    known = [profile.name or "", ", ".join(profile.employers)] if profile else []
+    who = " - ".join(part for part in known if part)  # left out if unknown
+    typer.echo(f"ORCID iD     {orcid_id}" + (f" ({who})" if who else ""))
+    typer.echo(f"Key          {choice}")
+    typer.echo(f"Fingerprint  {key_id}")
+    timestamp = "pending (usually finalized within a few hours)" if stamped else "not yet"
+    typer.echo(f"Timestamp    {timestamp}")
+    if not stamped:
+        typer.echo(
+            "\nWarning: couldn't reach the timestamp calendars; the key statement will be"
+            " timestamped the next time proofs are updated.",
+            err=True,
+        )
+    _print_bio_instructions(config.key_history(root))
+
+
+def _ask_orcid(yes: bool) -> tuple[str, Profile | None]:
+    """Ask for an ORCID iD until it's valid and, unless ``yes``, the user confirms it."""
+    while True:
+        try:
+            orcid_id = parse_orcid(typer.prompt("Your ORCID iD"))
+            profile = _lookup(orcid_id)
+        except InvalidOrcidError as e:
+            typer.echo(f"{e}; try again.", err=True)
+            continue
+        _show_profile(profile)
+        question = "Is this you?" if profile else "Continue without checking?"
+        if yes or typer.confirm(question, default=profile is not None):
+            return orcid_id, profile
+
+
+def _lookup(orcid_id: str) -> Profile | None:
+    """The public profile, or None (with a warning) if ORCID can't be reached."""
+    try:
+        return fetch_profile(orcid_id)
+    except OrcidUnreachableError as e:
+        typer.echo(f"Warning: {e}, so {orcid_id} can't be checked.", err=True)
+        return None
+
+
+def _show_profile(profile: Profile | None) -> None:
+    if profile is None:
+        typer.echo("Name         (couldn't check: ORCID unreachable)")
+    else:
+        typer.echo(f"Name         {profile.name or '(not public)'}")
+        typer.echo(f"Affiliation  {', '.join(profile.employers) or '(none public)'}")
+
+
+def _choose_key() -> Path | _NewKey:
+    """Ask which key to use: a new one, one in ~/.ssh, or a path."""
+    files = find_keys(Path.home() / ".ssh")
+
+    choices = [
+        "Create a new key (recommended)",
+        "Create a new key on a security key (e.g. YubiKey)",
+    ]
+    choices += [f"{path}  {_describe(public_key)}" for path, public_key in files]
+    choices.append("Enter a path")
+    typer.echo("Which key should Science Cove use?")
+    for number, choice in enumerate(choices, start=1):
+        typer.echo(f"  {number}. {choice}")
+    number: int = typer.prompt("Key", default=1, type=int)
+    if not 1 <= number <= len(choices):
+        raise ScienceCoveError(f"there is no choice {number}")
+
+    if number <= 2:
+        return _NewKey(security_key=number == 2)
+    if (index := number - 3) < len(files):
+        return files[index][0]
+    path: Path = typer.prompt("Path to a private key or security-key handle", type=Path)
+    return path.expanduser()
+
+
+def _describe(public_key: str) -> str:
+    kind = "  (security key)" if public_key.startswith("sk-") else ""
+    return fingerprint(public_key) + kind
+
+
+@app.command("orcid")
+def orcid_command() -> None:
+    """Print the text to paste into your ORCID biography."""
+    root = config.data_dir()
+    if config.load(root) is None:
+        raise ScienceCoveError("Not set up yet; run `sci-cove init`")
+    _print_bio_instructions(config.key_history(root))
+
+
+def _print_bio_instructions(keys: Sequence[Key]) -> None:
+    _heading("Add your key to your ORCID record")
+    typer.echo(
+        "Anyone checking your signed work looks at your ORCID record to confirm the key is\n"
+        "yours. Paste the text below into your ORCID biography (https://orcid.org/my-orcid)\n"
+        "and set its visibility to Everyone. Then run `sci-cove status`, which verifies the\n"
+        "setup was done correctly.\n"
+    )
+    typer.echo(gen_bio_key_text(keys))
+
+
+def _heading(title: str) -> None:
+    typer.echo(f"\n{title}\n{'-' * len(title)}")  # plain ASCII: works in any terminal
+
+
 def main() -> None:
-    app()
+    try:
+        app()
+    except ScienceCoveError as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise SystemExit(1) from None
