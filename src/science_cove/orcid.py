@@ -1,0 +1,141 @@
+"""ORCID iDs, public profiles, and the key list researchers put in their ORCID biography."""
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import Any, cast
+
+import httpx
+
+from science_cove.errors import ScienceCoveError
+from science_cove.keys import Key, fingerprint
+
+
+class InvalidOrcidError(ScienceCoveError, ValueError):
+    """Not a usable ORCID iD: malformed, a wrong check digit, or no usable record
+    (none, merged into another, deactivated or locked)."""
+
+
+class OrcidUnreachableError(ScienceCoveError):
+    """ORCID couldn't be reached, or replied with an error."""
+
+
+@dataclass(frozen=True)
+class Profile:
+    """The public name and current employers on an ORCID record."""
+
+    name: str | None  # None if not public
+    employers: tuple[str, ...]  # current: no end date, or one still ahead
+
+
+_API = "https://pub.orcid.org/v3.0"
+_ORCID = re.compile(r"(?:https://orcid\.org/)?([0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9Xx])")
+
+
+def parse_orcid(text: str) -> str:
+    """Return the bare iD (``0000-0002-1825-0097``) from an iD or an orcid.org URL."""
+    match = _ORCID.fullmatch(text.strip())
+    if match is None:
+        raise InvalidOrcidError(f"not an ORCID iD: {text!r} (expected 0000-0000-0000-0000)")
+    orcid = match.group(1).upper()  # ORCID writes the check digit X in uppercase
+    if _check_digit(orcid.replace("-", "")[:15]) != orcid[-1]:
+        raise InvalidOrcidError(f"ORCID iD {orcid} has the wrong check digit (typo?)")
+    return orcid
+
+
+def _check_digit(base: str) -> str:
+    """ISO 7064 MOD 11-2, as ORCID specifies."""
+    total = 0
+    for digit in base:
+        total = (total + int(digit)) * 2
+    result = (12 - total % 11) % 11
+    return "X" if result == 10 else str(result)
+
+
+def fetch_profile(orcid: str) -> Profile:
+    """The public name and current employers on ``orcid``'s record, from ORCID's public API."""
+    orcid = parse_orcid(orcid)  # never put unchecked text in the URL
+    headers = {"Accept": "application/json"}
+    with httpx.Client(base_url=_API, headers=headers, timeout=10) as http:
+        return _profile(_get(http, orcid, "person"), _get(http, orcid, "employments"))
+
+
+def _profile(person: Any, employments: Any) -> Profile:
+    """A Profile from the JSON of ORCID's ``/person`` and ``/employments``."""
+    given, family, credit = (
+        _dig(person, "name", field, "value")
+        for field in ("given-names", "family-name", "credit-name")
+    )
+    current: list[str] = []
+    groups: list[Any] = _dig(employments, "affiliation-group") or []
+    for group in groups:
+        summaries: list[Any] = _dig(group, "summaries") or []
+        for summary in summaries:
+            employment = _dig(summary, "employment-summary")
+            organization = _dig(employment, "organization", "name")
+            if (
+                organization
+                and not _ended(_dig(employment, "end-date"))
+                and organization not in current
+            ):
+                current.append(organization)
+    return Profile(credit or " ".join(filter(None, (given, family))) or None, tuple(current))
+
+
+def _ended(end: Any) -> bool:
+    """Whether an ORCID end date (a year, maybe with month and day) has passed."""
+    if end is None:
+        return False
+    year, month, day = (_dig(end, part, "value") for part in ("year", "month", "day"))
+    try:
+        last_day = (int(year), int(month or 12), int(day or 31))  # missing: through its end
+    except (TypeError, ValueError):
+        return True  # unreadable: don't call it current
+    today = date.today()
+    return last_day < (today.year, today.month, today.day)
+
+
+def _dig(data: Any, *keys: str) -> Any:
+    """``data[key1][key2]...``, or None where a step is missing or null."""
+    for key in keys:
+        if not isinstance(data, dict):
+            return None
+        data = cast(dict[str, Any], data).get(key)
+    return data
+
+
+def _get(http: httpx.Client, orcid: str, section: str) -> Any:
+    path = f"/{orcid}/{section}"
+    try:
+        response = http.get(path)
+    except httpx.HTTPError as e:
+        raise OrcidUnreachableError(f"couldn't reach ORCID ({e})") from e
+    if response.status_code == 404:
+        raise InvalidOrcidError(f"there is no ORCID record for {orcid}")
+    if response.status_code == 301:  # a merged ("deprecated") record points to its primary
+        primary = _ORCID.search(response.headers.get("location", ""))
+        into = f"into {primary.group(1)}; use that iD" if primary else "into another record"
+        raise InvalidOrcidError(f"ORCID iD {orcid} was merged {into}")
+    if response.status_code == 409:  # closed by its owner, or locked by ORCID
+        try:
+            code = _dig(response.json(), "error-code")
+        except ValueError:
+            code = None
+        state = {9044: "deactivated", 9018: "locked by ORCID"}.get(code or 0, "unavailable")
+        raise InvalidOrcidError(f"ORCID record {orcid} is {state}")
+    if response.status_code != 200:
+        raise OrcidUnreachableError(f"ORCID replied {response.status_code} for {path}")
+    try:
+        return response.json()
+    except ValueError as e:
+        raise OrcidUnreachableError(f"ORCID sent an unreadable reply for {path}") from e
+
+
+def gen_bio_key_text(keys: Sequence[Key]) -> str:
+    """The text to paste into an ORCID biography. ``keys`` are newest first."""
+    lines = ["Science Cove keys (newest first):"]
+    for key in keys:
+        status = f"replaced {key.replaced}" if key.replaced else "active"
+        lines.append(f"{fingerprint(key.public_key)} generated {key.generated}, {status}")
+    return "\n".join(lines) + "\n"
