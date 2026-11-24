@@ -19,6 +19,7 @@ from science_cove.timestamps import (
     _pending,  # pyright: ignore[reportPrivateUsage]
     _write,  # pyright: ignore[reportPrivateUsage]
     bitcoin_blocks,
+    hash_matches,
     stamp,
     upgrade,
 )
@@ -58,7 +59,8 @@ def test_stamp_needs_two_calendars() -> None:
 
 
 def test_confirmed_proof() -> None:
-    assert read(CONFIRMED).file_digest == hashlib.sha256(CONFIRMED_DATA).digest()
+    assert hash_matches(CONFIRMED, CONFIRMED_DATA)
+    assert not hash_matches(CONFIRMED, CONFIRMED_DATA + b"x")
     assert bitcoin_blocks(CONFIRMED) == [953434, 953467, 953472]
     assert bitcoin_blocks(upgrade(CONFIRMED)) == [953434, 953467, 953472]
 
