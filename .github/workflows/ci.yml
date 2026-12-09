@@ -29,6 +29,9 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        # Listed so the lowest-direct entry below becomes its own job; without it, GitHub
+        # merges that entry into the ubuntu 3.11 job, which then never tests the lockfile.
+        resolution: [highest]
         include:
           - { os: macos-latest, python: "3.11" }
           # Homebrew's OpenSSH (10.6+) runs the post-quantum key tests; the others skip them.
