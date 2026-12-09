@@ -10,6 +10,7 @@ from typing import Annotated
 import typer
 
 from science_cove import __version__, config
+from science_cove.cove import Cove, InvalidCoveError, make_cove, parse_cove
 from science_cove.errors import ScienceCoveError
 from science_cove.keys import (
     InvalidKeyError,
@@ -158,16 +159,17 @@ def init(
             statement, signature, KEY_NAMESPACE, adopted_key.public_key
         ):
             raise ScienceCoveError(f"{choice} signed, but not as {key_id}")
+        key_statement_cove = make_cove(Cove(statement, signature))
     except BaseException:  # including Ctrl-C at a passphrase or touch prompt
         if created:
             shutil.rmtree(folder, ignore_errors=True)  # don't leave an unused private key
         raise
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "key.pub").write_text(adopted_key.public_key + "\n", encoding="ascii")
-    (folder / "key-statement").write_bytes(statement)
-    (folder / "key-statement.sig").write_bytes(signature)  # written last: marks the key added
+    statement_file = folder / config.KEY_STATEMENT
+    statement_file.write_bytes(key_statement_cove)  # written last: marks the key added
     config.save(root, config.Config(orcid_id, choice))
-    stamped = config.update_proofs(root)[folder / "key-statement.sig.ots"] is not None
+    stamped = config.update_proofs(root)[statement_file] is not None
 
     _heading("Your Science Cove configuration")
     _orcid_line(orcid_id, profile)
@@ -304,11 +306,12 @@ def status() -> None:
         key, key_line = None, f"PROBLEM: {e}"
     problems += key is None
 
-    proof_file = config.key_folder(root, history[0].adopted) / "key-statement.sig.ots"
+    statement_file = config.key_folder(root, history[0].adopted) / config.KEY_STATEMENT
     try:
-        blocks = config.update_proofs(root)[proof_file]
-        when = confirmed_time(proof_file.read_bytes()) if blocks else None
-    except TimestampError as e:
+        blocks = config.update_proofs(root)[statement_file]
+        proof = parse_cove(statement_file.read_bytes()).proof
+        when = confirmed_time(proof) if blocks and proof else None
+    except (InvalidCoveError, TimestampError) as e:
         timestamp = f"PROBLEM: {e}"
         problems += 1
     else:

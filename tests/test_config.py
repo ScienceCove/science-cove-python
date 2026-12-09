@@ -1,12 +1,19 @@
+import shutil
 from pathlib import Path
 
 import pytest
 
 from science_cove import config, timestamps
+from science_cove.cove import Cove, InvalidCoveError, make_cove, parse_cove, timestamped_data
 from science_cove.errors import ScienceCoveError
 from science_cove.keys import Key
 
 VECTORS = Path(__file__).parent / "vectors"
+# A test-only key's folder. Its key statement's proof is confirmed in Bitcoin block 979460,
+# with the unconfirmed calendars' branches removed so tests never need to upgrade it.
+(VECTOR_FOLDER,) = (path.parent for path in (VECTORS / "keys").glob("*/key-statement.cove"))
+CONFIRMED = parse_cove((VECTOR_FOLDER / config.KEY_STATEMENT).read_bytes())
+UNSTAMPED = Cove(CONFIRMED.statement, CONFIRMED.signature)
 PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
 
 
@@ -57,13 +64,13 @@ def test_key_history(tmp_path: Path) -> None:
         folder.mkdir(parents=True)
         (folder / "key.pub").write_text(PUBLIC_KEY + " comment\n")
         if signed:
-            (folder / "key-statement.sig").write_text("sig")
+            (folder / config.KEY_STATEMENT).write_text("statement")
 
     add("2026-05-06T17:00:00Z", signed=True)
     add("2026-11-23T19:58:01Z", signed=True)
     add("2026-12-01T00:00:00Z", signed=False)  # init failed part-way: not a key
     (tmp_path / "keys" / "backup").mkdir()  # not a folder Science Cove made: ignored
-    (tmp_path / "keys" / "backup" / "key-statement.sig").write_text("sig")
+    (tmp_path / "keys" / "backup" / config.KEY_STATEMENT).write_text("statement")
     assert config.key_folder(tmp_path, "2026-11-23T19:58:01Z").name == "20261123T195801Z"
     assert config.key_history(tmp_path) == (
         Key(PUBLIC_KEY, "2026-11-23T19:58:01Z"),
@@ -74,48 +81,58 @@ def test_key_history(tmp_path: Path) -> None:
 def test_key_history_damaged_key_folder(tmp_path: Path) -> None:
     folder = config.key_folder(tmp_path, "2026-11-23T19:58:01Z")
     folder.mkdir(parents=True)
-    (folder / "key-statement.sig").write_text("sig")  # signed, but key.pub is missing
+    (folder / config.KEY_STATEMENT).write_text("statement")  # signed, but key.pub is missing
     with pytest.raises(ScienceCoveError, match=r"restore key\.pub"):
         config.key_history(tmp_path)
 
 
-def signed_key_folder(root: Path) -> Path:
-    folder = config.key_folder(root, "2026-11-23T19:58:01Z")
-    folder.mkdir(parents=True)
-    (folder / "key.pub").write_text(PUBLIC_KEY + "\n")
-    (folder / "key-statement.sig").write_bytes(b"a signature")
-    return folder
+def key_statement_file(root: Path, cove: Cove) -> Path:
+    """The vector's key folder in ``root``, with ``cove`` as its key statement."""
+    folder = root / "keys" / VECTOR_FOLDER.name
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copy(VECTOR_FOLDER / "key.pub", folder)
+    path = folder / config.KEY_STATEMENT
+    path.write_bytes(make_cove(cove))
+    return path
 
 
 def test_update_proofs_stamps_then_upgrades(tmp_path: Path) -> None:  # the real calendars
-    proof_file = signed_key_folder(tmp_path) / "key-statement.sig.ots"
-    assert config.update_proofs(tmp_path) == {proof_file: []}  # stamped: pending
-    proof = proof_file.read_bytes()
-    assert timestamps.hash_matches(proof, b"a signature")
-    assert config.update_proofs(tmp_path) == {proof_file: []}  # upgraded: still pending
-    assert timestamps.hash_matches(proof_file.read_bytes(), b"a signature")
-    assert sorted(p.name for p in proof_file.parent.iterdir()) == [
-        "key-statement.sig",
-        "key-statement.sig.ots",
+    path = key_statement_file(tmp_path, UNSTAMPED)
+    assert config.update_proofs(tmp_path) == {path: []}  # stamped: pending
+    cove = parse_cove(path.read_bytes())
+    assert (cove.statement, cove.signature) == (UNSTAMPED.statement, UNSTAMPED.signature)
+    assert cove.proof is not None
+    assert timestamps.hash_matches(cove.proof, timestamped_data(cove))
+    assert config.update_proofs(tmp_path) == {path: []}  # upgraded: still pending
+    assert parse_cove(path.read_bytes()).statement == UNSTAMPED.statement
+    assert sorted(p.name for p in path.parent.iterdir()) == [
+        config.KEY_STATEMENT,
         "key.pub",
     ]  # no temporary file left
 
 
 def test_update_proofs_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(timestamps, "CALENDARS", ["https://127.0.0.1:9", "https://127.0.0.1:8"])
-    proof_file = signed_key_folder(tmp_path) / "key-statement.sig.ots"
-    assert config.update_proofs(tmp_path) == {proof_file: None}  # try again later
-    assert not proof_file.exists()
+    path = key_statement_file(tmp_path, UNSTAMPED)
+    assert config.update_proofs(tmp_path) == {path: None}  # try again later
+    assert path.read_bytes() == make_cove(UNSTAMPED)  # unchanged
 
 
 def test_update_proofs_confirmed_and_damaged(tmp_path: Path) -> None:
-    folder = signed_key_folder(tmp_path)
-    proof_file = folder / "key-statement.sig.ots"
-    proof_file.write_bytes((VECTORS / "confirmed.ots").read_bytes())  # already in Bitcoin
+    path = key_statement_file(tmp_path, CONFIRMED)
+    assert CONFIRMED.proof is not None
+    blocks = timestamps.bitcoin_blocks(CONFIRMED.proof)
+    assert blocks  # already in Bitcoin
+    assert config.update_proofs(tmp_path) == {path: blocks}
+    assert path.read_bytes() == make_cove(CONFIRMED)  # nothing to upgrade
+
+    other = (VECTORS / "confirmed.ots").read_bytes()  # a real proof of something else
+    path.write_bytes(make_cove(Cove(UNSTAMPED.statement, UNSTAMPED.signature, other)))
     with pytest.raises(timestamps.TimestampError, match="a proof for something else"):
-        config.update_proofs(tmp_path)  # it doesn't prove this signature
-    (folder / "key-statement.sig").write_bytes((VECTORS / "confirmed.bin").read_bytes())
-    assert config.update_proofs(tmp_path) == {proof_file: [953434, 953467, 953472]}
-    proof_file.write_bytes(b"damaged")
+        config.update_proofs(tmp_path)
+    path.write_bytes(make_cove(Cove(UNSTAMPED.statement, UNSTAMPED.signature, b"damaged")))
     with pytest.raises(timestamps.TimestampError, match="not an OpenTimestamps proof"):
+        config.update_proofs(tmp_path)
+    path.write_bytes(b"damaged")
+    with pytest.raises(InvalidCoveError):
         config.update_proofs(tmp_path)

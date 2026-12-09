@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 import science_cove.cli
 from science_cove import __version__, config, timestamps
 from science_cove.cli import app
+from science_cove.cove import Cove, make_cove, parse_cove, timestamped_data
 from science_cove.errors import ScienceCoveError
 from science_cove.keys import fingerprint, generate_key, key_statement
 from science_cove.orcid import gen_bio_key_text
@@ -83,15 +84,14 @@ def test_init_new_key_and_orcid(home: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert gen_bio_key_text([key]) in result.output
     assert "Timestamp    pending" in result.output
 
-    statement = (folder / "key-statement").read_bytes()
-    assert statement == key_statement(
+    cove = parse_cove((folder / config.KEY_STATEMENT).read_bytes())
+    assert cove.statement == key_statement(
         "0000-0002-1825-0097", fingerprint(key.public_key), key.adopted
     )
-    signature = (folder / "key-statement.sig").read_bytes()
-    assert verify(statement, signature, KEY_NAMESPACE, key.public_key)
-    proof = (folder / "key-statement.sig.ots").read_bytes()
-    assert timestamps.hash_matches(proof, signature)
-    assert timestamps.bitcoin_blocks(proof) == []
+    assert verify(cove.statement, cove.signature, KEY_NAMESPACE, key.public_key)
+    assert cove.proof is not None
+    assert timestamps.hash_matches(cove.proof, timestamped_data(cove))
+    assert timestamps.bitcoin_blocks(cove.proof) == []
 
     result = runner.invoke(app, ["orcid"])
     assert result.exit_code == 0
@@ -114,8 +114,7 @@ def test_init_choose_existing_ssh_key(home: Path) -> None:
     (key,) = config.key_history(root)
     folder = config.key_folder(root, key.adopted)
     assert sorted(p.name for p in folder.iterdir()) == [  # no private key copied in
-        "key-statement",
-        "key-statement.sig",
+        config.KEY_STATEMENT,
         "key.pub",
     ]
 
@@ -160,7 +159,8 @@ def test_init_without_timestamp_calendars(home: Path) -> None:
     assert "couldn't reach the timestamp calendars" in result.output
     root = home / ".sciencecove"
     (key,) = config.key_history(root)
-    assert not (config.key_folder(root, key.adopted) / "key-statement.sig.ots").exists()
+    statement_file = config.key_folder(root, key.adopted) / config.KEY_STATEMENT
+    assert parse_cove(statement_file.read_bytes()).proof is None
 
 
 def test_init_all_options_no_questions(home: Path) -> None:
@@ -190,9 +190,8 @@ def test_init_new_post_quantum_key(home: Path, args: list[str], typed: str) -> N
     (key,) = config.key_history(root)
     assert key.public_key.startswith("ssh-mldsa44-ed25519 ")
     folder = config.key_folder(root, key.adopted)
-    signature = (folder / "key-statement.sig").read_bytes()
-    statement = (folder / "key-statement").read_bytes()
-    assert verify(statement, signature, KEY_NAMESPACE, key.public_key)
+    cove = parse_cove((folder / config.KEY_STATEMENT).read_bytes())
+    assert verify(cove.statement, cove.signature, KEY_NAMESPACE, key.public_key)
 
 
 def test_init_one_key_option_only(home: Path) -> None:
@@ -328,18 +327,32 @@ def test_status_pending_timestamp(set_up: Path, monkeypatch: pytest.MonkeyPatch)
     assert "lists your keys correctly" in result.output
     assert "Timestamp    pending" in result.output  # stamped now: init had no calendars
     (key,) = config.key_history(set_up)
-    assert (config.key_folder(set_up, key.adopted) / "key-statement.sig.ots").exists()
+    statement_file = config.key_folder(set_up, key.adopted) / config.KEY_STATEMENT
+    assert parse_cove(statement_file.read_bytes()).proof is not None
 
 
-def test_status_all_good(set_up: Path) -> None:  # the real explorers
-    # Swap in a real confirmed proof, and the bytes it proves as the "signature".
-    (key,) = config.key_history(set_up)
-    folder = config.key_folder(set_up, key.adopted)
-    (folder / "key-statement.sig").write_bytes((VECTORS / "confirmed.bin").read_bytes())
-    (folder / "key-statement.sig.ots").write_bytes((VECTORS / "confirmed.ots").read_bytes())
+@pytest.fixture
+def confirmed(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Set up with the test-only key in tests/vectors, whose key statement is confirmed in
+    Bitcoin, and a stand-in bio listing it. The public key stands in for the private one."""
+    root = home / ".sciencecove"
+    shutil.copytree(VECTORS / "keys", root / "keys")
+    (key,) = config.key_history(root)
+    public_key_file = config.key_folder(root, key.adopted) / "key.pub"
+    config.save(root, config.Config("0000-0002-1825-0097", public_key_file))
+    bio: dict[str, str | None] = {fingerprint(key.public_key): None}
+
+    def listed(orcid: str) -> dict[str, str | None]:  # stands in for the real ORCID bio
+        return bio
+
+    monkeypatch.setattr(science_cove.cli, "fetch_listed_keys", listed)
+    return root
+
+
+def test_status_all_good(confirmed: Path) -> None:  # the real explorers
     result = CliRunner().invoke(app, ["status"])
     assert result.exit_code == 0, result.output
-    assert "finalized at 2026-06-12 23:09 UTC (± 2 hours)" in result.output
+    assert "finalized at 2026-12-09 19:19 UTC (± 2 hours)" in result.output  # block 979460
     assert "Josiah Carberry" in result.output
 
 
@@ -415,17 +428,23 @@ def test_status_orcid_record_unusable(set_up: Path) -> None:  # the real ORCID A
 
 def test_status_damaged_proof(set_up: Path) -> None:
     (key,) = config.key_history(set_up)
-    (config.key_folder(set_up, key.adopted) / "key-statement.sig.ots").write_bytes(b"junk")
+    path = config.key_folder(set_up, key.adopted) / config.KEY_STATEMENT
+    cove = parse_cove(path.read_bytes())
+    path.write_bytes(make_cove(Cove(cove.statement, cove.signature, b"junk")))
     result = CliRunner().invoke(app, ["status"])
     assert result.exit_code == 1, result.output
     assert "Timestamp    PROBLEM: not an OpenTimestamps proof" in result.output
 
 
-def test_status_explorers_unreachable(set_up: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_status_damaged_key_statement(set_up: Path) -> None:
     (key,) = config.key_history(set_up)
-    folder = config.key_folder(set_up, key.adopted)
-    (folder / "key-statement.sig").write_bytes((VECTORS / "confirmed.bin").read_bytes())
-    (folder / "key-statement.sig.ots").write_bytes((VECTORS / "confirmed.ots").read_bytes())
+    (config.key_folder(set_up, key.adopted) / config.KEY_STATEMENT).write_bytes(b"junk")
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 1, result.output
+    assert "Timestamp    PROBLEM: not a Science Cove .cove file" in result.output
+
+
+def test_status_explorers_unreachable(confirmed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(timestamps, "EXPLORERS", ["https://127.0.0.1:9", "https://127.0.0.1:8"])
     result = CliRunner().invoke(app, ["status"])
     assert result.exit_code == 2, result.output  # waiting, not a problem

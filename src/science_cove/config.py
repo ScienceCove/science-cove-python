@@ -4,8 +4,7 @@
   config.toml               orcid, and the private key to sign with
   keys/<adopted>/           one folder per key, e.g. keys/20261123T195801Z/
     key, key.pub            key or security-key handle (only if made here); public key
-    key-statement(.sig)     signed statement linking the key to the ORCID iD
-    key-statement.sig.ots   OpenTimestamps proof of that signature (pending until upgraded)
+    key-statement.cove      statement linking the key to the ORCID iD, signed and timestamped
 """
 
 import os
@@ -16,10 +15,12 @@ from pathlib import Path
 
 import tomli_w
 
+from science_cove.cove import Cove, make_cove, parse_cove, timestamped_data
 from science_cove.errors import ScienceCoveError
 from science_cove.keys import Key, read_public_key
 from science_cove.timestamps import TimestampError, bitcoin_blocks, hash_matches, stamp, upgrade
 
+KEY_STATEMENT = "key-statement.cove"
 _FOLDER_TIME = "%Y%m%dT%H%M%SZ"
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -57,42 +58,42 @@ def key_history(root: Path) -> tuple[Key, ...]:
 
 
 def update_proofs(root: Path) -> dict[Path, list[int] | None]:
-    """Stamp each key statement signature that has no proof yet, and upgrade pending
-    proofs. For each proof file: the Bitcoin blocks it now claims ([] while pending),
-    or None if it couldn't be stamped (calendars unreachable: try again later)."""
-    results: dict[Path, list[int] | None] = {}
-    for folder, _ in _key_folders(root):
-        signature, proof_file = folder / "key-statement.sig", folder / "key-statement.sig.ots"
-        if proof_file.exists():
-            old = proof_file.read_bytes()
-            if not hash_matches(old, signature.read_bytes()):  # raises if damaged
-                raise TimestampError(
-                    f"{proof_file} is a proof for something else"
-                    " (its hash doesn't match key-statement.sig)"
-                )
-            proof = upgrade(old)
-        else:
-            old = None
-            try:
-                proof = stamp(signature.read_bytes())
-            except TimestampError:
-                results[proof_file] = None
-                continue
-        if proof != old:
-            _write_atomic(proof_file, proof)
-        results[proof_file] = bitcoin_blocks(proof)
-    return results
+    """``update_proof`` for each key statement, by path."""
+    return {
+        folder / KEY_STATEMENT: update_proof(folder / KEY_STATEMENT)
+        for folder, _ in _key_folders(root)
+    }
+
+
+def update_proof(path: Path) -> list[int] | None:
+    """Stamp the .cove file at ``path`` if it has no proof yet, else upgrade its proof. The
+    Bitcoin blocks the proof now claims ([] while pending), or None if it couldn't be
+    stamped (calendars unreachable: try again later). Raises InvalidCoveError or
+    TimestampError if the file or its proof is damaged."""
+    cove = parse_cove(path.read_bytes())
+    if cove.proof is None:
+        try:
+            proof = stamp(timestamped_data(cove))
+        except TimestampError:
+            return None
+    elif hash_matches(cove.proof, timestamped_data(cove)):  # raises if damaged
+        proof = upgrade(cove.proof)
+    else:
+        raise TimestampError(f"{path} has a proof for something else (its hash doesn't match)")
+    if proof != cove.proof:
+        _write_atomic(path, make_cove(Cove(cove.statement, cove.signature, proof)))
+    return bitcoin_blocks(proof)
 
 
 def _key_folders(root: Path) -> list[tuple[Path, str]]:
     """(folder, adopted time) for each signed key folder, newest first."""
     folders: list[tuple[Path, str]] = []
-    for signature in sorted((root / "keys").glob("*/key-statement.sig"), reverse=True):
+    for statement in sorted((root / "keys").glob(f"*/{KEY_STATEMENT}"), reverse=True):
         try:
-            adopted = datetime.strptime(signature.parent.name, _FOLDER_TIME).strftime(_TIME)
+            adopted = datetime.strptime(statement.parent.name, _FOLDER_TIME).strftime(_TIME)
         except ValueError:
             continue  # not a key folder Science Cove made
-        folders.append((signature.parent, adopted))
+        folders.append((statement.parent, adopted))
     return folders
 
 
