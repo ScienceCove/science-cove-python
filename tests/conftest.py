@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from science_cove.keys import ssh_keygen
+from scicove.keys import ssh_keygen
 
 VECTORS = Path(__file__).parent / "vectors"
 

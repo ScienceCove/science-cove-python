@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from science_cove.records import InvalidRecordError, Record, file_sha256, make_record, parse_record
+from scicove.records import InvalidRecordError, Record, file_sha256, make_record, parse_record
 
 ORCID = "0000-0002-1825-0097"
 ORCID_X = "0000-0002-1694-233X"  # check digit X

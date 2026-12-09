@@ -7,14 +7,14 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-import science_cove.cli
-from science_cove import __version__, config, sshsig, timestamps
-from science_cove.cli import app
-from science_cove.cove import Cove, make_cove, parse_cove, timestamped_data
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import fingerprint, generate_key, key_statement
-from science_cove.orcid import gen_bio_key_text
-from science_cove.signing import KEY_NAMESPACE, verify
+import scicove.cli
+from scicove import __version__, config, sshsig, timestamps
+from scicove.cli import app
+from scicove.cove import Cove, make_cove, parse_cove, timestamped_data
+from scicove.errors import ScienceCoveError
+from scicove.keys import fingerprint, generate_key, key_statement
+from scicove.orcid import gen_bio_key_text
+from scicove.signing import KEY_NAMESPACE, verify
 
 
 def test_version() -> None:
@@ -25,7 +25,7 @@ def test_version() -> None:
 
 def test_python_dash_m() -> None:
     out = subprocess.run(
-        [sys.executable, "-m", "science_cove", "--version"],
+        [sys.executable, "-m", "scicove", "--version"],
         capture_output=True,
         text=True,
         check=True,
@@ -44,10 +44,10 @@ def test_installed_command() -> None:
 def test_library_does_not_import_cli() -> None:
     """No library module (everything outside ``cli``) may pull in Typer."""
     code = """
-import importlib, pkgutil, sys, science_cove
-for module in pkgutil.iter_modules(science_cove.__path__):
+import importlib, pkgutil, sys, scicove
+for module in pkgutil.iter_modules(scicove.__path__):
     if module.name not in ("cli", "__main__"):
-        importlib.import_module("science_cove." + module.name)
+        importlib.import_module("scicove." + module.name)
 print("typer" in sys.modules)
 """
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
@@ -292,7 +292,7 @@ def test_errors_are_printed_plainly(tmp_path: Path) -> None:
     """The real command shows ``Error: ...`` and exits 1, with no traceback."""
     env = {**os.environ, "COVE_DATA_DIR": str(tmp_path)}
     out = subprocess.run(
-        [sys.executable, "-m", "science_cove", "orcid"], capture_output=True, text=True, env=env
+        [sys.executable, "-m", "scicove", "orcid"], capture_output=True, text=True, env=env
     )
     assert out.returncode == 1
     assert out.stderr == "Error: Not set up yet; run `sci-cove init`\n"
@@ -333,7 +333,7 @@ def set_up(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     def listed(orcid: str) -> dict[str, str | None]:  # stands in for the real ORCID bio
         return bio
 
-    monkeypatch.setattr(science_cove.cli, "fetch_listed_keys", listed)
+    monkeypatch.setattr(scicove.cli, "fetch_listed_keys", listed)
     return home / ".sciencecove"
 
 
@@ -362,7 +362,7 @@ def confirmed(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     def listed(orcid: str) -> dict[str, str | None]:  # stands in for the real ORCID bio
         return bio
 
-    monkeypatch.setattr(science_cove.cli, "fetch_listed_keys", listed)
+    monkeypatch.setattr(scicove.cli, "fetch_listed_keys", listed)
     return root
 
 
@@ -400,7 +400,7 @@ def test_status_bio_problems(
     def listed(orcid: str) -> dict[str, str | None]:  # stands in for the real ORCID bio
         return bios[bio]
 
-    monkeypatch.setattr(science_cove.cli, "fetch_listed_keys", listed)
+    monkeypatch.setattr(scicove.cli, "fetch_listed_keys", listed)
     result = CliRunner().invoke(app, ["status"])
     assert result.exit_code == 1, result.output
     assert "doesn't match your keys" in result.output

@@ -9,10 +9,10 @@ from typing import Annotated
 
 import typer
 
-from science_cove import __version__, config, sshsig
-from science_cove.cove import Cove, InvalidCoveError, make_cove, parse_cove
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import (
+from scicove import __version__, config, sshsig
+from scicove.cove import Cove, InvalidCoveError, make_cove, parse_cove
+from scicove.errors import ScienceCoveError
+from scicove.keys import (
     InvalidKeyError,
     Key,
     NewKeyType,
@@ -22,7 +22,7 @@ from science_cove.keys import (
     key_fingerprint,
     key_statement,
 )
-from science_cove.orcid import (
+from scicove.orcid import (
     InvalidOrcidError,
     OrcidUnreachableError,
     Profile,
@@ -31,8 +31,8 @@ from science_cove.orcid import (
     gen_bio_key_text,
     parse_orcid,
 )
-from science_cove.signing import KEY_NAMESPACE, sign, signature_public_key, verify
-from science_cove.timestamps import TimestampError, confirmed_time
+from scicove.signing import KEY_NAMESPACE, sign, signature_public_key, verify
+from scicove.timestamps import TimestampError, confirmed_time
 
 app = typer.Typer(
     name="sci-cove",

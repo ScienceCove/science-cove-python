@@ -11,8 +11,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from science_cove.errors import ScienceCoveError
-from science_cove.orcid import InvalidOrcidError, parse_orcid
+from scicove.errors import ScienceCoveError
+from scicove.orcid import InvalidOrcidError, parse_orcid
 
 
 class InvalidRecordError(ScienceCoveError, ValueError):

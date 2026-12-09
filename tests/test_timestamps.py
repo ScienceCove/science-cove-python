@@ -13,8 +13,8 @@ from opentimestamps.core.op import OpSHA256
 from opentimestamps.core.serialize import BytesDeserializationContext
 from opentimestamps.core.timestamp import DetachedTimestampFile, Timestamp
 
-from science_cove import timestamps
-from science_cove.timestamps import (
+from scicove import timestamps
+from scicove.timestamps import (
     CALENDARS,
     TimestampError,
     _pending,  # pyright: ignore[reportPrivateUsage]

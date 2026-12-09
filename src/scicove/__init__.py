@@ -2,8 +2,8 @@
 
 from importlib.metadata import version
 
-from science_cove.errors import ScienceCoveError
+from scicove.errors import ScienceCoveError
 
-__version__ = version("science-cove")
+__version__ = version("sci-cove")
 
 __all__ = ["ScienceCoveError", "__version__"]

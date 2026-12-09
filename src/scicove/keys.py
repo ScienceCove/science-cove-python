@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from science_cove.errors import ScienceCoveError
+from scicove.errors import ScienceCoveError
 
 # Ed25519; Ed25519 on a security key such as a YubiKey; and post-quantum ML-DSA-44 combined
 # with Ed25519 (both must verify; OpenSSH 10.6 or later).

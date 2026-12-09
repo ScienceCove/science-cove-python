@@ -35,12 +35,12 @@ from opentimestamps.core.serialize import (
 )
 from opentimestamps.core.timestamp import DetachedTimestampFile, Timestamp
 
-from science_cove.errors import ScienceCoveError
+from scicove.errors import ScienceCoveError
 
 CALENDARS: Sequence[str] = DEFAULT_AGGREGATORS  # the public calendars the ots client uses
 _MIN_CALENDARS = 2  # so one calendar shutting down can't lose a proof
 _TIMEOUT = 10  # seconds
-_USER_AGENT = "science-cove"
+_USER_AGENT = "sci-cove"
 EXPLORERS: Sequence[str] = ("https://mempool.space/api", "https://blockstream.info/api")
 
 

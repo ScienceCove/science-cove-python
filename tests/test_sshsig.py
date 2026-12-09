@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from science_cove import signing, sshsig
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import InvalidKeyError, generate_key, read_public_key, ssh_keygen
+from scicove import signing, sshsig
+from scicove.errors import ScienceCoveError
+from scicove.keys import InvalidKeyError, generate_key, read_public_key, ssh_keygen
 
 VECTORS = Path(__file__).parent / "vectors"
 DATA = b"hello science cove\n"

@@ -15,10 +15,10 @@ from pathlib import Path
 
 import tomli_w
 
-from science_cove.cove import Cove, make_cove, parse_cove, timestamped_data
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import Key, read_public_key
-from science_cove.timestamps import TimestampError, bitcoin_blocks, hash_matches, stamp, upgrade
+from scicove.cove import Cove, make_cove, parse_cove, timestamped_data
+from scicove.errors import ScienceCoveError
+from scicove.keys import Key, read_public_key
+from scicove.timestamps import TimestampError, bitcoin_blocks, hash_matches, stamp, upgrade
 
 KEY_STATEMENT = "key-statement.cove"
 _FOLDER_TIME = "%Y%m%dT%H%M%SZ"

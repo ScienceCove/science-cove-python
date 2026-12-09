@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import InvalidKeyError, generate_key, read_public_key
-from science_cove.signing import sign, signature_public_key, verify
+from scicove.errors import ScienceCoveError
+from scicove.keys import InvalidKeyError, generate_key, read_public_key
+from scicove.signing import sign, signature_public_key, verify
 
 NS = "key@sciencecove.org"
 

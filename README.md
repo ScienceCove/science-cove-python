@@ -2,7 +2,7 @@
 
 Python library and CLI for Science Cove: verifiable authorship and timestamping for science artifacts.
 
-This work is still pre-alpha. The goal is to make a small library (e.g. import `science_cove`) with an accompanying CLI (e.g. `sci-cove`) for ease of use.
+This work is still pre-alpha. The goal is to make a small library (e.g. import `scicove`) with an accompanying CLI (e.g. `sci-cove`) for ease of use.
 
 
 ## CLI Commands

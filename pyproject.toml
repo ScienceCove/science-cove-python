@@ -1,5 +1,5 @@
 [project]
-name = "science-cove"
+name = "sci-cove"
 version = "0.1.0.dev0"
 description = "Verifiable authorship and timestamping for research files."
 readme = "README.md"
@@ -26,11 +26,14 @@ classifiers = [
 Repository = "https://github.com/ScienceCove/science-cove-python"
 
 [project.scripts]
-sci-cove = "science_cove.cli:main"
+sci-cove = "scicove.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "scicove"  # the import name; the PyPI name is sci-cove
 
 [dependency-groups]
 dev = [

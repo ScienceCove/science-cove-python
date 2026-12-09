@@ -15,8 +15,8 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA44PublicKey
 
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import fingerprint
+from scicove.errors import ScienceCoveError
+from scicove.keys import fingerprint
 
 _MAGIC = b"SSHSIG"
 _HASH = b"sha512"

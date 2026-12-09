@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from science_cove.cove import Cove, InvalidCoveError, make_cove, parse_cove, timestamped_data
-from science_cove.records import Record, make_record
+from scicove.cove import Cove, InvalidCoveError, make_cove, parse_cove, timestamped_data
+from scicove.records import Record, make_record
 
 VECTORS = Path(__file__).parent / "vectors"
 # Real signatures of b"hello science cove\n", one per accepted key type.

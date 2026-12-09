@@ -2,8 +2,8 @@ from datetime import date
 
 import pytest
 
-from science_cove.keys import Key, fingerprint
-from science_cove.orcid import (
+from scicove.keys import Key, fingerprint
+from scicove.orcid import (
     InvalidOrcidError,
     OrcidUnreachableError,
     Profile,

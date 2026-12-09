@@ -6,8 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import PQ_NEEDS, InvalidKeyError, fingerprint, key_fingerprint, ssh_keygen
+from scicove.errors import ScienceCoveError
+from scicove.keys import PQ_NEEDS, InvalidKeyError, fingerprint, key_fingerprint, ssh_keygen
 
 KEY_NAMESPACE = "key@sciencecove.org"
 WORK_NAMESPACE = "work@sciencecove.org"

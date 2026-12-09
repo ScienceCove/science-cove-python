@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import (
+from scicove.errors import ScienceCoveError
+from scicove.keys import (
     InvalidKeyError,
     find_keys,
     fingerprint,

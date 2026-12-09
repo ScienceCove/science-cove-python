@@ -17,7 +17,7 @@ import base64
 import re
 from dataclasses import dataclass
 
-from science_cove.errors import ScienceCoveError
+from scicove.errors import ScienceCoveError
 
 _SIGNATURE = b"SSH SIGNATURE"
 _PROOF = b"OPENTIMESTAMPS PROOF"

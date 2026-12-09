@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from science_cove import config, timestamps
-from science_cove.cove import Cove, InvalidCoveError, make_cove, parse_cove, timestamped_data
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import Key
+from scicove import config, timestamps
+from scicove.cove import Cove, InvalidCoveError, make_cove, parse_cove, timestamped_data
+from scicove.errors import ScienceCoveError
+from scicove.keys import Key
 
 VECTORS = Path(__file__).parent / "vectors"
 # A test-only key's folder. Its key statement's proof is confirmed in Bitcoin block 979460,

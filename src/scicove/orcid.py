@@ -8,8 +8,8 @@ from typing import Any, cast
 
 import httpx
 
-from science_cove.errors import ScienceCoveError
-from science_cove.keys import Key, fingerprint
+from scicove.errors import ScienceCoveError
+from scicove.keys import Key, fingerprint
 
 
 class InvalidOrcidError(ScienceCoveError, ValueError):
