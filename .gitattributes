@@ -1,5 +1,5 @@
 # Signed bytes must never be converted (e.g. LF -> CRLF on Windows checkouts).
-*.record -text
+*.cove -text
 *.sig -text
 *.ots binary
 tests/vectors/** -text

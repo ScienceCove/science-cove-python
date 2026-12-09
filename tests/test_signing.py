@@ -57,14 +57,7 @@ YUBIKEY_PUBLIC = (
     "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIM/pdhgtGH29Fn4K89"
     "omzRFbdRAlLSYw8BPtv3iifxbeAAAABHNzaDo="
 )
-YUBIKEY_SIG = b"""-----BEGIN SSH SIGNATURE-----
-U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgz+l2GC
-0Yfb0Wfgrz2ibNEVt1ECUtJjDwE+2/eKJ/Ft4AAAAEc3NoOgAAABVwYXBlckBzY2llbmNl
-Y292ZS5vcmcAAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC
-5jb20AAABAw54FEb5r9NX974vA/0NKI097PaFhGc6HXunWKB485V0bGPonq31w7LKdpJMX
-/CjjW+WppboHIoQs5EIZzT1NAAEAAAAI
------END SSH SIGNATURE-----
-"""
+YUBIKEY_SIG = (Path(__file__).parent / "vectors" / "ed25519-sk.sig").read_bytes()
 
 
 def test_real_yubikey_signature() -> None:
