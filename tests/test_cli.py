@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 import science_cove.cli
-from science_cove import __version__, config, timestamps
+from science_cove import __version__, config, sshsig, timestamps
 from science_cove.cli import app
 from science_cove.cove import Cove, make_cove, parse_cove, timestamped_data
 from science_cove.errors import ScienceCoveError
@@ -224,6 +224,23 @@ def test_init_asks_again_for_a_bad_or_rejected_orcid(home: Path) -> None:
     settings = config.load(home / ".sciencecove")
     assert settings is not None
     assert settings.orcid == "0000-0002-1825-0097"
+
+
+def test_init_refuses_signatures_verifiers_would_reject(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """e.g. a security key made with -O no-touch-required: ssh-keygen accepts its
+    signatures, but verifiers require the touch flag. Needs a device, so simulated."""
+
+    def rejects(data: bytes, signature: bytes, namespace: str, public_key: str) -> bool:
+        return False
+
+    monkeypatch.setattr(sshsig, "verify", rejects)
+    result = CliRunner().invoke(app, [*INIT, "--new-key", "-y"])
+    assert isinstance(result.exception, ScienceCoveError)
+    assert "makes signatures Science Cove can't accept" in str(result.exception)
+    assert config.load(home / ".sciencecove") is None  # nothing saved
+    assert list((home / ".sciencecove" / "keys").glob("*")) == []  # the new key removed
 
 
 def test_init_rejects_key_that_cannot_sign(home: Path) -> None:

@@ -644,7 +644,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cryptography", specifier = ">=42" },
+    { name = "cryptography", specifier = ">=48" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "opentimestamps", specifier = ">=0.4.5" },
     { name = "python-bitcoinlib", specifier = ">=0.11" },

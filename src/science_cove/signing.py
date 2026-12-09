@@ -54,7 +54,7 @@ def _string(data: bytes, offset: int) -> bytes:
 
 def verify(data: bytes, signature: bytes, namespace: str, public_key: str) -> bool:
     """True if ``signature`` is valid over ``data`` in ``namespace`` and made by ``public_key``.
-    For security-key signatures, ssh-keygen also requires the touch flag. Raises
+    ssh-keygen doesn't check a security key's touch flag (sshsig.verify does). Raises
     ScienceCoveError if this ssh-keygen can't read the key, so can't tell."""
     fingerprint(public_key)  # raises InvalidKeyError unless an accepted key
     key_type, key_data = public_key.split()[:2]  # nothing else reaches allowed_signers

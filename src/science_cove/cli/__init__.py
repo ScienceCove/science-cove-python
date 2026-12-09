@@ -9,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from science_cove import __version__, config
+from science_cove import __version__, config, sshsig
 from science_cove.cove import Cove, InvalidCoveError, make_cove, parse_cove
 from science_cove.errors import ScienceCoveError
 from science_cove.keys import (
@@ -159,6 +159,14 @@ def init(
             statement, signature, KEY_NAMESPACE, adopted_key.public_key
         ):
             raise ScienceCoveError(f"{choice} signed, but not as {key_id}")
+        # Verifiers check more than ssh-keygen does, e.g. that a security key was touched.
+        if not sshsig.verify(statement, signature, KEY_NAMESPACE, adopted_key.public_key):
+            hint = (
+                " (a security key must require a touch: don't make it with -O no-touch-required)"
+                if adopted_key.public_key.startswith("sk-")
+                else ""
+            )
+            raise ScienceCoveError(f"{choice} makes signatures Science Cove can't accept{hint}")
         key_statement_cove = make_cove(Cove(statement, signature))
     except BaseException:  # including Ctrl-C at a passphrase or touch prompt
         if created:
