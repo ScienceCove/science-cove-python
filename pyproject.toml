@@ -23,7 +23,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/science-cove/science-cove-python"
+Repository = "https://github.com/ScienceCove/science-cove-python"
 
 [project.scripts]
 sci-cove = "science_cove.cli:main"
