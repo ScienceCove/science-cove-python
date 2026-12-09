@@ -8,15 +8,22 @@ import struct
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from science_cove.errors import ScienceCoveError
 
-KEY_TYPES = ("ssh-ed25519", "sk-ssh-ed25519@openssh.com")
+# Ed25519; Ed25519 on a security key such as a YubiKey; and post-quantum ML-DSA-44 combined
+# with Ed25519 (both must verify; OpenSSH 10.6 or later).
+KEY_TYPES = ("ssh-ed25519", "sk-ssh-ed25519@openssh.com", "ssh-mldsa44-ed25519")
+_LABELS = ("(ED25519)", "(ED25519-SK)", "(MLDSA44-ED25519)")  # the same, as ssh-keygen -l shows
+
+# The same three, as ssh-keygen -t names them.
+NewKeyType = Literal["ed25519", "ed25519-sk", "mldsa44-ed25519"]
+PQ_NEEDS = "post-quantum keys need OpenSSH 10.6 or later"
 
 
 class InvalidKeyError(ScienceCoveError, ValueError):
-    """Not an OpenSSH key of a type Science Cove accepts: ``ssh-ed25519`` or
-    ``sk-ssh-ed25519@openssh.com`` (on a security key such as a YubiKey)."""
+    """Not an OpenSSH key of a type Science Cove accepts (``KEY_TYPES``)."""
 
 
 @dataclass(frozen=True)
@@ -50,7 +57,7 @@ def key_fingerprint(key: Path) -> str:
     if result.returncode != 0 or len(fields) < 3:
         detail = result.stderr.strip() or "expected exactly one key"
         raise InvalidKeyError(f"couldn't read the key {key}: {detail}")
-    if fields[-1] not in ("(ED25519)", "(ED25519-SK)"):
+    if fields[-1] not in _LABELS:
         raise InvalidKeyError(
             f"{key} is a {fields[-1].strip('()')} key; expected one of {', '.join(KEY_TYPES)}"
         )
@@ -96,10 +103,12 @@ def ssh_keygen() -> str:
     return path
 
 
-def generate_key(path: Path, *, security_key: bool = False, empty_passphrase: bool = False) -> None:
-    """Make a new Ed25519 key at ``path`` and ``path.pub``. Never overwrites a key.
+def generate_key(
+    path: Path, key_type: NewKeyType = "ed25519", *, empty_passphrase: bool = False
+) -> None:
+    """Make a new key at ``path`` and ``path.pub``. Never overwrites a key.
 
-    With ``security_key``, the secret stays on the security key (e.g. a YubiKey) and
+    For ``ed25519-sk``, the secret stays on the security key (e.g. a YubiKey) and
     ``path`` is only a handle to it; ssh-keygen asks the user to touch the device.
     Unless ``empty_passphrase``, ssh-keygen asks for a passphrase on the terminal.
     """
@@ -107,10 +116,11 @@ def generate_key(path: Path, *, security_key: bool = False, empty_passphrase: bo
         if existing.exists():
             raise ScienceCoveError(f"{existing} already exists")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    command = [ssh_keygen(), "-C", "science-cove", "-f", str(path)]
-    # -q would also hide the "touch your authenticator" prompt.
-    command += ["-t", "ed25519-sk"] if security_key else ["-q", "-t", "ed25519"]
+    command = [ssh_keygen(), "-t", key_type, "-C", "science-cove", "-f", str(path)]
+    if key_type != "ed25519-sk":
+        command.append("-q")  # not for security keys: it hides "touch your authenticator"
     if empty_passphrase:
         command += ["-N", ""]
     if subprocess.run(command).returncode != 0:
-        raise ScienceCoveError("ssh-keygen failed to make a key")
+        hint = f" ({PQ_NEEDS})" if key_type == "mldsa44-ed25519" else ""
+        raise ScienceCoveError(f"ssh-keygen failed to make a key{hint}")

@@ -7,9 +7,10 @@ import tempfile
 from pathlib import Path
 
 from science_cove.errors import ScienceCoveError
-from science_cove.keys import InvalidKeyError, fingerprint, ssh_keygen
+from science_cove.keys import PQ_NEEDS, InvalidKeyError, fingerprint, key_fingerprint, ssh_keygen
 
 KEY_NAMESPACE = "key@sciencecove.org"
+WORK_NAMESPACE = "work@sciencecove.org"
 
 
 def sign(data: bytes, namespace: str, key: Path) -> bytes:
@@ -53,7 +54,8 @@ def _string(data: bytes, offset: int) -> bytes:
 
 def verify(data: bytes, signature: bytes, namespace: str, public_key: str) -> bool:
     """True if ``signature`` is valid over ``data`` in ``namespace`` and made by ``public_key``.
-    For security-key signatures, ssh-keygen also requires the touch flag."""
+    For security-key signatures, ssh-keygen also requires the touch flag. Raises
+    ScienceCoveError if this ssh-keygen can't read the key, so can't tell."""
     fingerprint(public_key)  # raises InvalidKeyError unless an accepted key
     key_type, key_data = public_key.split()[:2]  # nothing else reaches allowed_signers
     with tempfile.TemporaryDirectory() as tmp:
@@ -62,5 +64,15 @@ def verify(data: bytes, signature: bytes, namespace: str, public_key: str) -> bo
         sig.write_bytes(signature)
         command = [ssh_keygen(), "-Y", "verify", "-f", signers, "-I", "signer"]
         command += ["-n", namespace, "-s", sig]
-        result = subprocess.run(command, input=data, capture_output=True)
-        return result.returncode == 0
+        if subprocess.run(command, input=data, capture_output=True).returncode == 0:
+            return True
+        # ssh-keygen fails the same way for a key type it doesn't know, e.g. a post-quantum
+        # key before OpenSSH 10.6, so make sure it can read the key before saying "invalid".
+        pub = Path(tmp) / "key.pub"
+        pub.write_text(f"{key_type} {key_data}\n", encoding="ascii")
+        try:
+            key_fingerprint(pub)
+        except InvalidKeyError:
+            hint = f"; {PQ_NEEDS}" if key_type == "ssh-mldsa44-ed25519" else ""
+            raise ScienceCoveError(f"{ssh_keygen()} can't read this {key_type} key{hint}") from None
+        return False

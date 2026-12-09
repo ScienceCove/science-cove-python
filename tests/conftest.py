@@ -1,0 +1,21 @@
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from science_cove.keys import ssh_keygen
+
+VECTORS = Path(__file__).parent / "vectors"
+
+
+@pytest.fixture
+def post_quantum() -> None:
+    """Skip the test unless ssh-keygen supports post-quantum keys (OpenSSH 10.6+), or fail
+    if ``COVE_REQUIRE_POST_QUANTUM`` is set (in CI, so the tests can't silently stop running)."""
+    command = [ssh_keygen(), "-l", "-f", str(VECTORS / "mldsa44-ed25519.pub")]
+    if subprocess.run(command, capture_output=True).returncode != 0:
+        reason = f"{ssh_keygen()} doesn't support post-quantum keys (needs OpenSSH 10.6+)"
+        if os.environ.get("COVE_REQUIRE_POST_QUANTUM"):
+            pytest.fail(reason)
+        pytest.skip(reason)

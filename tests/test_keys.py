@@ -1,4 +1,5 @@
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,38 @@ def test_key_fingerprint_accepts_security_keys(tmp_path: Path) -> None:
     pub = tmp_path / "yubikey.pub"  # no device needed
     pub.write_text(YUBIKEY_PUBLIC + " test\n")
     assert key_fingerprint(pub) == fingerprint(YUBIKEY_PUBLIC)
+
+
+# A test-only post-quantum key (ML-DSA-44 with Ed25519), made with OpenSSH 10.6.
+PQ_PUB = Path(__file__).parent / "vectors" / "mldsa44-ed25519.pub"
+
+
+def test_fingerprint_of_post_quantum_key() -> None:
+    public_key = read_public_key(PQ_PUB)
+    assert public_key.startswith("ssh-mldsa44-ed25519 ")
+    assert fingerprint(public_key) == "SHA256:eyF1aYMHY/mLHMjM2dKoCgseihM5gwMvo8Sq/oL7G2w"
+
+
+@pytest.mark.usefixtures("post_quantum")
+def test_generate_post_quantum_key(tmp_path: Path) -> None:
+    key = tmp_path / "pq"
+    generate_key(key, "mldsa44-ed25519", empty_passphrase=True)
+    public_key = read_public_key(tmp_path / "pq.pub")
+    assert public_key.startswith("ssh-mldsa44-ed25519 ")
+    assert key_fingerprint(key) == fingerprint(public_key)  # ssh-keygen and Python agree
+    assert key_fingerprint(PQ_PUB) == fingerprint(read_public_key(PQ_PUB))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a shell script")
+def test_generate_post_quantum_key_says_what_it_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "old-ssh-keygen"
+    script.write_text("#!/bin/sh\nexit 1\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("COVE_SSH_KEYGEN", str(script))
+    with pytest.raises(ScienceCoveError, match=r"OpenSSH 10\.6"):
+        generate_key(tmp_path / "pq", "mldsa44-ed25519", empty_passphrase=True)
 
 
 def test_key_fingerprint_rejects_other_types_and_missing(tmp_path: Path) -> None:

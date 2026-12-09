@@ -104,7 +104,7 @@ def test_init_new_key_and_orcid(home: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_init_choose_existing_ssh_key(home: Path) -> None:
     existing = home / ".ssh" / "id_ed25519"
     generate_key(existing, empty_passphrase=True)
-    result = CliRunner().invoke(app, INIT, input="3\ny\n")  # 3 = first existing key
+    result = CliRunner().invoke(app, INIT, input="4\ny\n")  # 4 = first existing key
     assert result.exit_code == 0, result.output
     assert str(existing) in result.output  # listed in the menu
     root = home / ".sciencecove"
@@ -123,7 +123,7 @@ def test_init_choose_existing_ssh_key(home: Path) -> None:
 def test_init_enter_a_path(home: Path) -> None:
     key = home / "elsewhere" / "k"
     generate_key(key, empty_passphrase=True)
-    result = CliRunner().invoke(app, INIT, input="3\n~/elsewhere/k\ny\n")  # 3 = a path
+    result = CliRunner().invoke(app, INIT, input="4\n~/elsewhere/k\ny\n")  # 4 = a path
     assert result.exit_code == 0, result.output
     settings = config.load(home / ".sciencecove")
     assert settings is not None
@@ -172,6 +172,27 @@ def test_init_all_options_no_questions(home: Path) -> None:
     settings = config.load(home / ".sciencecove")
     assert settings is not None
     assert settings.key == existing.resolve()
+
+
+@pytest.mark.usefixtures("post_quantum")
+@pytest.mark.parametrize(
+    ("args", "typed"),
+    [
+        (INIT, "3\ny\n"),  # 3 = a new post-quantum key; approve
+        ([*INIT, "--new-post-quantum-key", "-y"], ""),
+    ],
+)
+def test_init_new_post_quantum_key(home: Path, args: list[str], typed: str) -> None:
+    result = CliRunner().invoke(app, args, input=typed)
+    assert result.exit_code == 0, result.output
+    assert "new post-quantum key, saved in" in result.output
+    root = home / ".sciencecove"
+    (key,) = config.key_history(root)
+    assert key.public_key.startswith("ssh-mldsa44-ed25519 ")
+    folder = config.key_folder(root, key.adopted)
+    signature = (folder / "key-statement.sig").read_bytes()
+    statement = (folder / "key-statement").read_bytes()
+    assert verify(statement, signature, KEY_NAMESPACE, key.public_key)
 
 
 def test_init_one_key_option_only(home: Path) -> None:

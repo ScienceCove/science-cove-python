@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,3 +72,43 @@ def test_real_yubikey_signature() -> None:
     ns = "paper@sciencecove.org"
     assert verify(b"hello science cove\n", YUBIKEY_SIG, ns, YUBIKEY_PUBLIC)
     assert not verify(b"hello science cove!\n", YUBIKEY_SIG, ns, YUBIKEY_PUBLIC)
+
+
+# A test-only post-quantum key (ML-DSA-44 with Ed25519) and its signature, from OpenSSH 10.6.
+VECTORS = Path(__file__).parent / "vectors"
+PQ_SIG = (VECTORS / "mldsa44-ed25519.sig").read_bytes()
+PQ_PUBLIC = read_public_key(VECTORS / "mldsa44-ed25519.pub")
+WORK_NS = "work@sciencecove.org"
+
+
+def test_post_quantum_signature_public_key() -> None:
+    assert signature_public_key(PQ_SIG) == PQ_PUBLIC  # in Python: runs without OpenSSH 10.6
+
+
+@pytest.mark.usefixtures("post_quantum")
+def test_real_post_quantum_signature() -> None:
+    assert verify(b"hello science cove\n", PQ_SIG, WORK_NS, PQ_PUBLIC)
+    assert not verify(b"hello science cove!\n", PQ_SIG, WORK_NS, PQ_PUBLIC)
+    assert not verify(b"hello science cove\n", PQ_SIG, NS, PQ_PUBLIC)
+
+
+@pytest.mark.usefixtures("post_quantum")
+def test_sign_and_verify_post_quantum(tmp_path: Path) -> None:
+    generate_key(tmp_path / "pq", "mldsa44-ed25519", empty_passphrase=True)
+    signature = sign(b"hello\n", NS, tmp_path / "pq")
+    assert signature_public_key(signature) == read_public_key(tmp_path / "pq.pub")
+    assert verify(b"hello\n", signature, NS, signature_public_key(signature))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a shell script")
+def test_verify_says_when_ssh_keygen_cannot_tell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ssh-keygen that can't read the key (like OpenSSH before 10.6 with a post-quantum
+    key) fails just as for a bad signature; that mustn't be reported as invalid."""
+    script = tmp_path / "old-ssh-keygen"
+    script.write_text("#!/bin/sh\nexit 255\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("COVE_SSH_KEYGEN", str(script))
+    with pytest.raises(ScienceCoveError, match=r"can't read this ssh-mldsa44-ed25519 key.*10\.6"):
+        verify(b"hello science cove\n", PQ_SIG, WORK_NS, PQ_PUBLIC)

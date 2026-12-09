@@ -14,6 +14,7 @@ from science_cove.errors import ScienceCoveError
 from science_cove.keys import (
     InvalidKeyError,
     Key,
+    NewKeyType,
     find_keys,
     fingerprint,
     generate_key,
@@ -62,7 +63,7 @@ def root(
 class _NewKey:
     """A key to create once the user approves."""
 
-    security_key: bool
+    key_type: NewKeyType
 
 
 @app.command()
@@ -88,6 +89,13 @@ def init(
             help="Create a new key on a security key (e.g. YubiKey) instead of choosing.",
         ),
     ] = False,
+    new_post_quantum_key: Annotated[
+        bool,
+        typer.Option(
+            "--new-post-quantum-key",
+            help="Create a new post-quantum key (ML-DSA-44 with Ed25519; OpenSSH 10.6+).",
+        ),
+    ] = False,
     no_passphrase: Annotated[
         bool, typer.Option(help="Don't protect a new key with a passphrase (not recommended).")
     ] = False,
@@ -101,8 +109,10 @@ def init(
         raise ScienceCoveError(f"already set up ({config.config_path(root)})")
     if config.key_history(root):  # e.g. config.toml deleted to start over
         raise ScienceCoveError(f"found keys in {root / 'keys'}; move that folder to start over")
-    if (key is not None) + new_key + new_security_key > 1:
-        raise ScienceCoveError("choose only one of --key, --new-key and --new-security-key")
+    if (key is not None) + new_key + new_security_key + new_post_quantum_key > 1:
+        raise ScienceCoveError(
+            "choose only one of --key, --new-key, --new-security-key and --new-post-quantum-key"
+        )
     if orcid is None:
         orcid_id, profile = _ask_orcid(yes)
     else:
@@ -110,8 +120,12 @@ def init(
         profile = _lookup(orcid_id)
     if key is not None:
         choice: Path | _NewKey = key
-    elif new_key or new_security_key:
-        choice = _NewKey(security_key=new_security_key)
+    elif new_security_key:
+        choice = _NewKey("ed25519-sk")
+    elif new_post_quantum_key:
+        choice = _NewKey("mldsa44-ed25519")
+    elif new_key:
+        choice = _NewKey("ed25519")
     else:
         choice = _choose_key()
 
@@ -119,8 +133,7 @@ def init(
     typer.echo(f"\nORCID iD     {orcid_id}")
     _show_profile(profile)
     if isinstance(choice, _NewKey):
-        kind = "new key on a security key" if choice.security_key else "new key"
-        typer.echo(f"Key          {kind}, saved in {root / 'keys'}")
+        typer.echo(f"Key          {_NEW_KEYS[choice.key_type][0]}, saved in {root / 'keys'}")
     else:
         choice = choice.resolve()
         typer.echo(f"Key          {choice}  {key_fingerprint(choice)}")  # checks it first
@@ -132,9 +145,7 @@ def init(
     created = isinstance(choice, _NewKey) and not folder.exists()  # only ever remove our own
     try:
         if isinstance(choice, _NewKey):
-            generate_key(
-                folder / "key", security_key=choice.security_key, empty_passphrase=no_passphrase
-            )
+            generate_key(folder / "key", choice.key_type, empty_passphrase=no_passphrase)
             choice = (folder / "key").resolve()
         key_id = key_fingerprint(choice)
 
@@ -205,14 +216,19 @@ def _show_profile(profile: Profile | None) -> None:
         typer.echo(f"Affiliation  {', '.join(profile.employers) or '(none public)'}")
 
 
+# The keys init can create, in menu order: what each is, and a note for the menu.
+_NEW_KEYS: dict[NewKeyType, tuple[str, str]] = {
+    "ed25519": ("new key", "recommended"),
+    "ed25519-sk": ("new key on a security key", "e.g. YubiKey"),
+    "mldsa44-ed25519": ("new post-quantum key", "ML-DSA-44 with Ed25519; needs OpenSSH 10.6+"),
+}
+
+
 def _choose_key() -> Path | _NewKey:
     """Ask which key to use: a new one, one in ~/.ssh, or a path."""
     files = find_keys(Path.home() / ".ssh")
 
-    choices = [
-        "Create a new key (recommended)",
-        "Create a new key on a security key (e.g. YubiKey)",
-    ]
+    choices = [f"Create a {kind} ({note})" for kind, note in _NEW_KEYS.values()]
     choices += [f"{path}  {_describe(public_key)}" for path, public_key in files]
     choices.append("Enter a path")
     typer.echo("Which key should Science Cove use?")
@@ -222,17 +238,20 @@ def _choose_key() -> Path | _NewKey:
     if not 1 <= number <= len(choices):
         raise ScienceCoveError(f"there is no choice {number}")
 
-    if number <= 2:
-        return _NewKey(security_key=number == 2)
-    if (index := number - 3) < len(files):
+    if number <= len(_NEW_KEYS):
+        return _NewKey(list(_NEW_KEYS)[number - 1])
+    if (index := number - len(_NEW_KEYS) - 1) < len(files):
         return files[index][0]
     path: Path = typer.prompt("Path to a private key or security-key handle", type=Path)
     return path.expanduser()
 
 
 def _describe(public_key: str) -> str:
-    kind = "  (security key)" if public_key.startswith("sk-") else ""
-    return fingerprint(public_key) + kind
+    if public_key.startswith("sk-"):
+        return fingerprint(public_key) + "  (security key)"
+    if public_key.startswith("ssh-mldsa"):
+        return fingerprint(public_key) + "  (post-quantum)"
+    return fingerprint(public_key)
 
 
 @app.command()

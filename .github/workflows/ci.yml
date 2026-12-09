@@ -31,7 +31,8 @@ jobs:
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         include:
           - { os: macos-latest, python: "3.11" }
-          - { os: macos-latest, python: "3.15" }
+          # Homebrew's OpenSSH (10.6+) runs the post-quantum key tests; the others skip them.
+          - { os: macos-latest, python: "3.15", openssh: homebrew }
           - { os: windows-latest, python: "3.11" }
           - { os: windows-latest, python: "3.15" }
           # Oldest supported versions of our direct dependencies.
@@ -44,4 +45,11 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python }}
+      - name: Use Homebrew's OpenSSH
+        if: matrix.openssh == 'homebrew'
+        run: |
+          brew install openssh
+          "$(brew --prefix openssh)/bin/ssh" -V
+          echo "COVE_SSH_KEYGEN=$(brew --prefix openssh)/bin/ssh-keygen" >> "$GITHUB_ENV"
+          echo "COVE_REQUIRE_POST_QUANTUM=1" >> "$GITHUB_ENV"
       - run: uv run pytest
