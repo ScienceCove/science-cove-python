@@ -13,7 +13,7 @@ from scicove.cli import app
 from scicove.cove import Cove, make_cove, parse_cove, timestamped_data
 from scicove.errors import ScienceCoveError
 from scicove.keys import fingerprint, generate_key, key_statement
-from scicove.orcid import gen_bio_key_text
+from scicove.orcid import InvalidOrcidError, OrcidLockedError, Profile, gen_bio_key_text
 from scicove.signing import KEY_NAMESPACE, verify
 
 
@@ -252,6 +252,19 @@ def test_init_rejects_key_that_cannot_sign(home: Path) -> None:
     assert config.load(home / ".sciencecove") is None  # nothing saved
 
 
+def test_init_rejects_a_locked_orcid_record(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unlike an unreachable ORCID, a locked record can't have a key added to its bio."""
+
+    def locked(orcid: str) -> Profile:
+        raise OrcidLockedError(f"ORCID record {orcid} is locked by ORCID for now")
+
+    monkeypatch.setattr(scicove.cli, "fetch_profile", locked)
+    result = CliRunner().invoke(app, [*INIT, "--new-key", "-y"])
+    assert isinstance(result.exception, InvalidOrcidError)
+    assert "is locked by ORCID for now, so its bio can't list a key yet" in str(result.exception)
+    assert not (home / ".sciencecove").exists()
+
+
 def test_init_rejects_bad_orcid(home: Path) -> None:
     result = CliRunner().invoke(app, ["init", "--orcid", "0000-0002-1825-0098"])
     assert isinstance(result.exception, ScienceCoveError)
@@ -432,6 +445,18 @@ def test_status_before_init(home: Path) -> None:
     result = CliRunner().invoke(app, ["status"])
     assert isinstance(result.exception, ScienceCoveError)
     assert "Not set up yet" in str(result.exception)
+
+
+def test_status_orcid_record_locked(set_up: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifiers wait for a lock to lift; its owner should sort it out with ORCID."""
+
+    def locked(orcid: str) -> Profile:
+        raise OrcidLockedError(f"ORCID record {orcid} is locked by ORCID for now")
+
+    monkeypatch.setattr(scicove.cli, "fetch_profile", locked)
+    result = CliRunner().invoke(app, ["status"])
+    assert result.exit_code == 1, result.output
+    assert "ORCID bio    PROBLEM: ORCID record 0000-0002-1825-0097 is locked" in result.output
 
 
 def test_status_orcid_record_unusable(set_up: Path) -> None:  # the real ORCID API

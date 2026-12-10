@@ -179,14 +179,34 @@ def test_rejects_other_key_types() -> None:
         sshsig.verify(DATA, b"", WORK, "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ")
 
 
-def test_unsupported_ml_dsa_is_not_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without ML-DSA in cryptography (as in Pyodide), say so rather than return False."""
+def _without_ml_dsa(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make cryptography act as it does without ML-DSA (as in Pyodide)."""
     from cryptography.exceptions import UnsupportedAlgorithm
 
     def unsupported(data: bytes) -> None:
         raise UnsupportedAlgorithm("ML-DSA-44 is not supported by this backend.")
 
     monkeypatch.setattr(sshsig.MLDSA44PublicKey, "from_public_bytes", unsupported)
+
+
+def test_unsupported_ml_dsa_is_not_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without ML-DSA, say so rather than return False."""
+    _without_ml_dsa(monkeypatch)
     signature = (VECTORS / "mldsa44-ed25519.sig").read_bytes()
     with pytest.raises(ScienceCoveError, match="can't check ML-DSA"):
         sshsig.verify(DATA, signature, WORK, HYBRID)
+
+
+HYBRID_CASES = [case for case in CASES if case.public_key == HYBRID]
+
+
+@pytest.mark.parametrize("case", HYBRID_CASES, ids=[case.name for case in HYBRID_CASES])
+def test_without_ml_dsa_still_finds_invalid(case: Case, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without ML-DSA, a hybrid signature is still invalid wherever the rest shows it (its
+    Ed25519 half or its format), and "can't check" only where the ML-DSA half would decide."""
+    _without_ml_dsa(monkeypatch)
+    if case.python or case.name.endswith("ML-DSA half changed"):
+        with pytest.raises(ScienceCoveError, match="can't check ML-DSA"):
+            sshsig.verify(case.data, case.signature, case.namespace, case.public_key)
+    else:
+        assert sshsig.verify(case.data, case.signature, case.namespace, case.public_key) is False

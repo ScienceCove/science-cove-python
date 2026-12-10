@@ -59,7 +59,8 @@ class Bio:
     """What the signer's ORCID record says."""
 
     keys: Mapping[str, str | None]  # key fingerprint -> replaced time (None while active)
-    name: str | None = None  # the record's public name
+    name: str | None = None  # the record's public name, as its owner typed it
+    problem: str | None = None  # why it lists no keys, e.g. the record was deactivated
 
 
 @dataclass(frozen=True)
@@ -72,9 +73,16 @@ class Needs:
 
 @dataclass(frozen=True)
 class Report:
+    """The checks, and the facts they found for programs to use: ``record`` (the hashes),
+    ``public_key`` (the signer's key, if the signature could be read) and ``block`` (the
+    earliest Bitcoin block the proof leads to that checked out). A fact is present even
+    if its check failed; ``result`` says whether it all holds."""
+
     orcid: str | None
     record: Record | None
     checks: tuple[Check, ...]
+    public_key: str | None = None
+    block: Block | None = None
 
     @property
     def result(self) -> Result:
@@ -118,13 +126,9 @@ def verify(
     key_check, public_key = _signature(parsed)
     listed = _key(record.orcid, public_key, bio)
     replaced = bio.keys.get(fingerprint(public_key)) if bio and public_key else None
-    checks = (
-        _file(content_sha256, record),
-        key_check,
-        listed,
-        _timestamp(parsed, blocks, replaced, known=listed.outcome == Outcome.PASS),
-    )
-    return Report(record.orcid, record, checks)
+    stamp, block = _timestamp(parsed, blocks, replaced, known=listed.outcome == Outcome.PASS)
+    checks = (_file(content_sha256, record), key_check, listed, stamp)
+    return Report(record.orcid, record, checks, public_key, block)
 
 
 _LATER_CHECKS = ("signature", "key", "timestamp")
@@ -173,8 +177,10 @@ def _key(orcid: str, public_key: str | None, bio: Bio | None) -> Check:
         return Check("key", Outcome.SKIPPED, "Not checked: the signature's key can't be read.")
     if bio is None:
         return Check("key", Outcome.UNKNOWN, f"Couldn't read the ORCID record of {orcid}.")
-    who = f"{bio.name} ({orcid})" if bio.name else orcid
+    who = signer(orcid, bio.name)
     if fingerprint(public_key) not in bio.keys:
+        if bio.problem:
+            return Check("key", Outcome.FAIL, f"Not listed: {bio.problem}.")
         return Check("key", Outcome.FAIL, f"Not listed in the ORCID bio of {who}.")
     replaced = bio.keys[fingerprint(public_key)]
     state = f"replaced {replaced}" if replaced else "active"
@@ -183,23 +189,24 @@ def _key(orcid: str, public_key: str | None, bio: Bio | None) -> Check:
 
 def _timestamp(
     cove: Cove, blocks: Mapping[int, Block | None], replaced: str | None, *, known: bool
-) -> Check:
-    """``known``: whether ``replaced`` came from the bio (else the key's period is unknown)."""
+) -> tuple[Check, Block | None]:
+    """The check, and the earliest block that checked out. ``known``: whether ``replaced``
+    came from the bio (else the key's period is unknown)."""
     if cove.proof is None:
-        return Check("timestamp", Outcome.PENDING, "Not timestamped yet.")
+        return Check("timestamp", Outcome.PENDING, "Not timestamped yet."), None
     try:
         if not hash_matches(cove.proof, timestamped_data(cove)):
             summary = "The timestamp proof is for something else, not this record and signature."
-            return Check("timestamp", Outcome.FAIL, summary)
+            return Check("timestamp", Outcome.FAIL, summary), None
         calendars = pending_calendars(cove.proof)
         found = confirmations(cove.proof, blocks)
     except TimestampError as e:
-        return Check("timestamp", Outcome.FAIL, f"The timestamp proof is invalid: {e}.")
+        return Check("timestamp", Outcome.FAIL, f"The timestamp proof is invalid: {e}."), None
 
     if not found:
         summary = "Pending. Not confirmed yet, usually takes a few hours."
         details = (f"Waiting on calendars: {', '.join(calendars)}.",) if calendars else ()
-        return Check("timestamp", Outcome.PENDING, summary, details)
+        return Check("timestamp", Outcome.PENDING, summary, details), None
     details = tuple(
         f"Block {c.height} via {', '.join(c.calendars) or 'an unnamed calendar'}"
         + (f"; header from {' and '.join(c.block.sources)}." if c.block else ": not fetched.")
@@ -208,31 +215,39 @@ def _timestamp(
     checked = [c.block for c in found if c.block is not None]
     if not checked:
         summary = "Couldn't check the timestamp: its confirmation couldn't be fetched."
-        return Check("timestamp", Outcome.UNKNOWN, summary, details)
+        return Check("timestamp", Outcome.UNKNOWN, summary, details), None
 
     first = min(checked, key=lambda block: block.time)
     when = f"Timestamped at {_time(first.time)} (± 2 h)"
     if not known:
-        return Check("timestamp", Outcome.PASS, f"{when}.", details)
+        return Check("timestamp", Outcome.PASS, f"{when}.", details), first
     if replaced is None:
-        return Check("timestamp", Outcome.PASS, f"{when}, while the key was active.", details)
+        return Check(
+            "timestamp", Outcome.PASS, f"{when}, while the key was active.", details
+        ), first
     try:
         end = datetime.strptime(replaced, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     except ValueError:
         summary = f"Couldn't compare with the key's replaced time {replaced!r}."
-        return Check("timestamp", Outcome.UNKNOWN, summary, details)
+        return Check("timestamp", Outcome.UNKNOWN, summary, details), first
     if first.time < end - _UNCERTAINTY:
         summary = f"{when}, before the key was replaced at {_time(end)}."
-        return Check("timestamp", Outcome.PASS, summary, details)
+        return Check("timestamp", Outcome.PASS, summary, details), first
     if any(c.block is None and c.height < first.height for c in found):
         # An earlier block, not fetched, might show it was stamped in time.
         summary = f"{when}; an earlier block couldn't be fetched to compare with {_time(end)}."
-        return Check("timestamp", Outcome.UNKNOWN, summary, details)
+        return Check("timestamp", Outcome.UNKNOWN, summary, details), first
     if first.time > end + _UNCERTAINTY:
         summary = f"{when}, after the key was replaced at {_time(end)}: it doesn't count."
-        return Check("timestamp", Outcome.FAIL, summary, details)
+        return Check("timestamp", Outcome.FAIL, summary, details), first
     summary = f"{when}, within 2 hours of the key's replacement at {_time(end)}: too close to tell."
-    return Check("timestamp", Outcome.UNCERTAIN, summary, details)
+    return Check("timestamp", Outcome.UNCERTAIN, summary, details), first
+
+
+def signer(orcid: str, name: str | None) -> str:
+    """An ORCID iD with its record's name: the iD first, as it's the identity; the name
+    quoted, as anyone can type anything there, e.g. someone else's name and iD."""
+    return f'{orcid} "{name}"' if name else orcid
 
 
 def _short(value: str) -> str:

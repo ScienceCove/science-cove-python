@@ -2,13 +2,12 @@
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from opentimestamps.core.notary import BitcoinBlockHeaderAttestation
-from opentimestamps.core.timestamp import Timestamp
 
 from scicove import sshsig
 from scicove.cove import Cove, make_cove, parse_cove
@@ -16,12 +15,7 @@ from scicove.errors import ScienceCoveError
 from scicove.keys import fingerprint
 from scicove.records import file_sha256
 from scicove.signing import signature_public_key
-from scicove.timestamps import (
-    Block,
-    Confirmation,
-    _read,  # pyright: ignore[reportPrivateUsage]
-    _write,  # pyright: ignore[reportPrivateUsage]
-)
+from scicove.timestamps import Block, Confirmation
 from scicove.verify import Bio, Check, Needs, Outcome, Report, Result, needs, verify
 
 VECTORS = Path(__file__).parent / "vectors"
@@ -62,7 +56,7 @@ def test_every_check_reports_its_evidence() -> None:
     assert signature.summary == f"Valid signature by ssh-ed25519 key {short_key}…"
     key = check(report, "key")
     assert key.outcome == Outcome.PASS
-    assert key.summary == f"Listed as active in the ORCID bio of Josiah Carberry ({ORCID})."
+    assert key.summary == f'Listed as active in the ORCID bio of {ORCID} "Josiah Carberry".'
 
 
 def test_a_reply_by_a_post_quantum_key() -> None:
@@ -73,27 +67,7 @@ def test_a_reply_by_a_post_quantum_key() -> None:
     assert replies in check(report, "file").details
 
 
-def unconfirmed(cove: bytes) -> bytes:
-    """``cove`` with its proof's Bitcoin confirmations removed: as it was while pending."""
-    parsed = parse_cove(cove)
-    assert parsed.proof is not None
-    detached = _read(parsed.proof)
-
-    def strip(node: Timestamp) -> bool:
-        """Remove Bitcoin attestations, and branches left empty. Whether anything is left."""
-        for attestation in list(node.attestations):
-            if isinstance(attestation, BitcoinBlockHeaderAttestation):
-                node.attestations.remove(attestation)
-        for op, child in list(node.ops.items()):
-            if not strip(child):
-                del node.ops[op]
-        return bool(node.attestations or node.ops)
-
-    strip(detached.timestamp)
-    return make_cove(replace(parsed, proof=_write(detached)))
-
-
-def test_pending_until_confirmed() -> None:
+def test_pending_until_confirmed(unconfirmed: Callable[[bytes], bytes]) -> None:
     report = verify(file_sha256(PAPER), unconfirmed(PAPER_COVE), BIO, {})
     timestamp = check(report, "timestamp")
     assert timestamp.outcome == Outcome.PENDING
@@ -142,6 +116,13 @@ def test_key_not_in_the_bio() -> None:
     assert report.result == Result.INVALID
 
 
+def test_an_orcid_record_with_a_problem_says_so() -> None:
+    gone = Bio({}, problem=f"ORCID record {ORCID} is deactivated")
+    report = verify(file_sha256(PAPER), PAPER_COVE, gone, {})
+    assert check(report, "key").summary == f"Not listed: ORCID record {ORCID} is deactivated."
+    assert report.result == Result.INVALID
+
+
 def test_orcid_unreachable_is_not_invalid() -> None:
     report = verify(file_sha256(PAPER), PAPER_COVE, None, {})
     assert check(report, "key").outcome == Outcome.UNKNOWN
@@ -166,6 +147,7 @@ def test_ml_dsa_unavailable_is_not_invalid(monkeypatch: pytest.MonkeyPatch) -> N
 def test_unreadable(cove: bytes) -> None:
     report = verify(file_sha256(PAPER), cove, BIO, {})
     assert [c.outcome for c in report.checks] == [Outcome.FAIL] + [Outcome.SKIPPED] * 3
+    assert (report.record, report.public_key, report.block) == (None, None, None)
     assert report.result == Result.INVALID
 
 
@@ -187,6 +169,11 @@ def test_valid(recorded_blocks: dict[int, Block]) -> None:
         "Timestamped at 2026-12-10 00:08 UTC (± 2 h), while the key was active."
     )
     assert first.height == 979483
+    assert report.block == first  # the facts, for programs
+    assert report.public_key is not None
+    assert fingerprint(report.public_key) == key_of(PAPER_COVE)
+    assert report.record is not None
+    assert report.record.content_sha256 == file_sha256(PAPER)
     assert any("header from mempool.space and blockstream.info" in d for d in timestamp.details)
 
 

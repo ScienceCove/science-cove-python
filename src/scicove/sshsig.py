@@ -75,8 +75,14 @@ def _verify_key(key_blob: bytes, signature: bytes, signed: bytes) -> bool:
             return False
         message = _COMPOSITE_PREFIX + _COMPOSITE_LABEL + b"\x00"  # an empty context
         message += hashlib.sha512(signed).digest()
+        key.end()
+        sig.end()
+        # Both halves must verify. Ed25519 first: if it fails, the signature is invalid even
+        # where ML-DSA can't be checked (as in Pyodide, or a browser without it).
+        ed25519 = Ed25519PublicKey.from_public_bytes(composite[_MLDSA44_PUBLIC_KEY:])
+        ed25519.verify(raw[_MLDSA44_SIGNATURE:], message)
         _mldsa44_verify(composite[:_MLDSA44_PUBLIC_KEY], raw[:_MLDSA44_SIGNATURE], message)
-        public, raw = composite[_MLDSA44_PUBLIC_KEY:], raw[_MLDSA44_SIGNATURE:]
+        return True
     else:
         return False
     key.end()

@@ -14,11 +14,16 @@ from scicove.keys import Key, fingerprint
 
 class InvalidOrcidError(ScienceCoveError, ValueError):
     """Not a usable ORCID iD: malformed, a wrong check digit, or no usable record
-    (none, merged into another, deactivated or locked)."""
+    (none, merged into another, or deactivated). A locked record is OrcidLockedError, a
+    kind of OrcidUnreachableError, as ORCID usually lifts its locks."""
 
 
 class OrcidUnreachableError(ScienceCoveError):
     """ORCID couldn't be reached, or replied with an error."""
+
+
+class OrcidLockedError(OrcidUnreachableError):
+    """ORCID has locked the record, usually for a while: it can't be read or edited."""
 
 
 @dataclass(frozen=True)
@@ -61,12 +66,26 @@ def fetch_profile(orcid: str) -> Profile:
         return _profile(_get(http, orcid, "person"), _get(http, orcid, "employments"))
 
 
-def _profile(person: Any, employments: Any) -> Profile:
-    """A Profile from the JSON of ORCID's ``/person`` and ``/employments``."""
+def fetch_person(orcid: str) -> tuple[str | None, dict[str, str | None]]:
+    """The public name (None if not public) and the listed keys (see ``listed_keys``) on
+    ``orcid``'s record, from one request: all that verifying needs."""
+    orcid = parse_orcid(orcid)  # never put unchecked text in the URL
+    with httpx.Client(base_url=_API, headers={"Accept": "application/json"}, timeout=10) as http:
+        person = _get(http, orcid, "person")
+    return _name(person), listed_keys(_dig(person, "biography", "content") or "")
+
+
+def _name(person: Any) -> str | None:
+    """The public name in the JSON of ORCID's ``/person``: the credit name if set."""
     given, family, credit = (
         _dig(person, "name", field, "value")
         for field in ("given-names", "family-name", "credit-name")
     )
+    return credit or " ".join(filter(None, (given, family))) or None
+
+
+def _profile(person: Any, employments: Any) -> Profile:
+    """A Profile from the JSON of ORCID's ``/person`` and ``/employments``."""
     current: list[str] = []
     groups: list[Any] = _dig(employments, "affiliation-group") or []
     for group in groups:
@@ -80,7 +99,7 @@ def _profile(person: Any, employments: Any) -> Profile:
                 and organization not in current
             ):
                 current.append(organization)
-    return Profile(credit or " ".join(filter(None, (given, family))) or None, tuple(current))
+    return Profile(_name(person), tuple(current))
 
 
 def _ended(end: Any) -> bool:
@@ -121,7 +140,9 @@ def _get(http: httpx.Client, orcid: str, section: str) -> Any:
         raise InvalidOrcidError(f"ORCID iD {orcid} was merged {into}")
     if response.status_code == 409:  # closed by its owner, or locked by ORCID
         code = _error_code(response)
-        state = {9044: "deactivated", 9018: "locked by ORCID"}.get(code or 0, "unavailable")
+        if code == 9018:  # ORCID's locks are usually administrative and lifted later
+            raise OrcidLockedError(f"ORCID record {orcid} is locked by ORCID for now")
+        state = "deactivated" if code == 9044 else "unavailable"
         raise InvalidOrcidError(f"ORCID record {orcid} is {state}")
     if response.status_code != 200:
         raise OrcidUnreachableError(f"ORCID replied {response.status_code} for {path}")
@@ -138,20 +159,30 @@ def _error_code(response: httpx.Response) -> Any:
         return None
 
 
-_BIO_KEY = re.compile(r"(SHA256:[A-Za-z0-9+/]{43}) adopted (\S+), (?:active|replaced (\S+))")
+_TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"  # nothing else is accepted
+_BIO_KEY = re.compile(
+    rf"(SHA256:[A-Za-z0-9+/]{{43}}) adopted ({_TIME}), (?:active|replaced ({_TIME}))"
+)
 
 
 def listed_keys(bio: str) -> dict[str, str | None]:
     """The keys in a bio's Science Cove key list: fingerprint -> replaced time (None if
-    active). Other text in the bio is ignored."""
-    return {match.group(1): match.group(3) for match in _BIO_KEY.finditer(bio)}
+    active). Other text in the bio is ignored. A key listed more than once, e.g. when a
+    new list was pasted above an old one, gets its most restrictive entry: replaced beats
+    active, and the earliest replaced time wins, so a replaced key never looks active."""
+    keys: dict[str, str | None] = {}
+    for match in _BIO_KEY.finditer(bio):
+        key, replaced = match.group(1), match.group(3)
+        before = keys.get(key, "")  # "": not listed yet; None: listed as active
+        if before == "" or (replaced is not None and (before is None or replaced < before)):
+            keys[key] = replaced
+    return keys
 
 
 def fetch_listed_keys(orcid: str) -> dict[str, str | None]:
-    """The keys listed in ``orcid``'s public ORCID biography (see ``listed_keys``)."""
-    orcid = parse_orcid(orcid)
-    with httpx.Client(base_url=_API, headers={"Accept": "application/json"}, timeout=10) as http:
-        return listed_keys(_dig(_get(http, orcid, "biography"), "content") or "")
+    """The keys listed in ``orcid``'s public ORCID biography (see ``listed_keys``), read
+    exactly as verifiers read them."""
+    return fetch_person(orcid)[1]
 
 
 def gen_bio_key_text(keys: Sequence[Key]) -> str:
