@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from scicove.keys import ssh_keygen
+from scicove.timestamps import Block
 
 VECTORS = Path(__file__).parent / "vectors"
 
@@ -19,3 +21,14 @@ def post_quantum() -> None:
         if os.environ.get("COVE_REQUIRE_POST_QUANTUM"):
             pytest.fail(reason)
         pytest.skip(reason)
+
+
+@pytest.fixture
+def recorded_blocks() -> dict[int, Block]:
+    """Real Bitcoin headers for the blocks the test proofs name, so tests need no network."""
+    recorded = json.loads((VECTORS / "blocks.json").read_text())
+    sources = ("mempool.space", "blockstream.info")
+    return {
+        int(height): Block.check(int(height), b["hash"], bytes.fromhex(b["header"]), sources)
+        for height, b in recorded.items()
+    }

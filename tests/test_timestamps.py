@@ -3,10 +3,13 @@
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
 
 import hashlib
+import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from bitcoin.core import CBlockHeader, b2lx
 from opentimestamps.calendar import DEFAULT_CALENDAR_WHITELIST
 from opentimestamps.core.notary import BitcoinBlockHeaderAttestation, PendingAttestation
 from opentimestamps.core.op import OpSHA256
@@ -16,12 +19,15 @@ from opentimestamps.core.timestamp import DetachedTimestampFile, Timestamp
 from scicove import timestamps
 from scicove.timestamps import (
     CALENDARS,
+    Block,
     TimestampError,
     _pending,  # pyright: ignore[reportPrivateUsage]
     _write,  # pyright: ignore[reportPrivateUsage]
     bitcoin_blocks,
+    confirmations,
     confirmed_time,
     hash_matches,
+    pending_calendars,
     stamp,
     upgrade,
 )
@@ -124,3 +130,38 @@ def _nodes(timestamp: Timestamp) -> list[Timestamp]:
     for child in timestamp.ops.values():
         nodes += _nodes(child)
     return nodes
+
+
+def test_confirmations_offline(recorded_blocks: dict[int, Block]) -> None:
+    found = confirmations(CONFIRMED, recorded_blocks)
+    assert [c.height for c in found] == [953434, 953467, 953472]
+    assert all(c.calendars for c in found)  # each block is reached through a named calendar
+    first = found[0].block
+    assert first is not None
+    assert first.time == datetime(2026, 6, 12, 23, 9, 51, tzinfo=UTC)
+    assert first.sources == ("mempool.space", "blockstream.info")
+    missing = confirmations(CONFIRMED, {})  # blocks not fetched: reported, not checked
+    assert [c.block for c in missing] == [None, None, None]
+
+
+def test_confirmations_reject_the_wrong_block(recorded_blocks: dict[int, Block]) -> None:
+    wrong = {953434: replace(recorded_blocks[953467], height=953434)}
+    with pytest.raises(TimestampError, match="doesn't match Bitcoin block 953434"):
+        confirmations(CONFIRMED, wrong)
+
+
+def test_block_check_rejects_bad_headers(recorded_blocks: dict[int, Block]) -> None:
+    block = recorded_blocks[953434]
+    header = bytes.fromhex(json.loads((VECTORS / "blocks.json").read_text())["953434"]["header"])
+    with pytest.raises(TimestampError, match="doesn't hash to its block"):
+        Block.check(953434, recorded_blocks[953467].hash, header, ())
+    tampered = header[:-1] + bytes([header[-1] ^ 1])  # a different nonce: no proof of work
+    tampered_hash = b2lx(CBlockHeader.deserialize(tampered).GetHash())
+    with pytest.raises(TimestampError, match="nBits"):
+        Block.check(953434, tampered_hash, tampered, ())
+    assert Block.check(953434, block.hash, header, ()).time == block.time
+
+
+def test_pending_calendars() -> None:
+    assert pending_calendars(CONFIRMED)  # hostnames, e.g. alice.btc.calendar.opentimestamps.org
+    assert all("/" not in calendar for calendar in pending_calendars(CONFIRMED))

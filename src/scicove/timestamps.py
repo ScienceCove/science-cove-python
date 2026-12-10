@@ -11,9 +11,11 @@ blocks, the earliest counts.
 
 import hashlib
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 import httpx
 from bitcoin.core import CBlockHeader, CheckBlockHeader, b2lx
@@ -134,36 +136,94 @@ def _write(detached: DetachedTimestampFile) -> bytes:
     return ctx.getbytes()
 
 
+def pending_calendars(proof: bytes) -> list[str]:
+    """The calendars (hostnames) that have promised to put ``proof`` into Bitcoin."""
+    return sorted({_host(a.uri) for _, a in _pending(_read(proof).timestamp)})
+
+
+@dataclass(frozen=True)
+class Block:
+    """A Bitcoin block header that hashes to its block and meets the difficulty target it
+    states. The explorers it came from agreed on it; the difficulty isn't compared with
+    the real chain's."""
+
+    height: int
+    hash: str
+    time: datetime
+    sources: tuple[str, ...]  # hostnames of the explorers that returned it
+    header: CBlockHeader
+
+    @classmethod
+    def check(cls, height: int, block_hash: str, header: bytes, sources: Sequence[str]) -> "Block":
+        """A Block from a raw header, if it's valid. Raises TimestampError if not."""
+        try:
+            parsed = CBlockHeader.deserialize(header)
+            if b2lx(parsed.GetHash()) != block_hash:
+                raise ValueError("header doesn't hash to its block")
+            CheckBlockHeader(parsed, cur_time=parsed.nTime)  # proof of work; not our clock
+        except Exception as e:  # python-bitcoinlib raises several kinds
+            raise TimestampError(f"Bitcoin block {height}'s header is invalid ({e})") from e
+        time = datetime.fromtimestamp(parsed.nTime, UTC)
+        return cls(height, block_hash, time, tuple(sources), parsed)
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    """A Bitcoin block that a proof leads to."""
+
+    height: int
+    calendars: tuple[str, ...]  # hostnames of the calendars whose part of the proof leads here
+    block: Block | None  # None if the block couldn't be fetched
+
+
+def confirmations(proof: bytes, blocks: Mapping[int, Block | None]) -> list[Confirmation]:
+    """Each Bitcoin block ``proof`` names (lowest first), checked against ``blocks``: the
+    proof must lead to the block's merkle root. Raises TimestampError if it doesn't, or
+    if the proof is damaged."""
+    timestamp = _read(proof).timestamp
+    calendars: dict[int, set[str]] = {}
+    for node, pending in _pending(timestamp):
+        for height in _bitcoin_heights(node):
+            calendars.setdefault(height, set()).add(_host(pending.uri))
+    for digest, attestation in timestamp.all_attestations():
+        if not isinstance(attestation, BitcoinBlockHeaderAttestation):
+            continue
+        block = blocks.get(attestation.height)
+        if block is None:
+            continue  # can't check this block right now
+        try:
+            attestation.verify_against_blockheader(digest, block.header)
+        except VerificationError as e:
+            raise TimestampError(
+                f"the proof doesn't match Bitcoin block {attestation.height}"
+            ) from e
+    return [
+        Confirmation(height, tuple(sorted(calendars.get(height, ()))), blocks.get(height))
+        for height in _bitcoin_heights(timestamp)
+    ]
+
+
+def fetch_blocks(heights: Iterable[int]) -> dict[int, Block | None]:
+    """The block at each height, or None for any that can't be checked yet (explorers
+    unreachable or not yet agreeing). Raises TimestampError if a header is invalid."""
+    with httpx.Client(timeout=_TIMEOUT) as http:
+        return {height: _fetch_block(http, height) for height in heights}
+
+
 def confirmed_time(proof: bytes) -> datetime | None:
     """When ``proof`` was confirmed in Bitcoin (UTC, accurate to about 2 hours): the
-    earliest block time among the blocks it names that check out. For each block, two
-    explorers must return the same header; the header must hash to that block and meet
-    the difficulty target it states; and the proof must lead to its merkle root.
-
-    We rely on the explorers agreeing: the stated difficulty isn't compared with the
-    real chain's. Return None while pending or if no block can be checked yet (explorers
-    unreachable or not yet agreeing). Raises TimestampError if a block doesn't match the
-    proof, a header is invalid, or the proof is damaged."""
-    times: list[int] = []
-    with httpx.Client(timeout=10) as http:
-        for digest, attestation in _read(proof).timestamp.all_attestations():
-            if not isinstance(attestation, BitcoinBlockHeaderAttestation):
-                continue
-            header = _block_header(http, attestation.height)
-            if header is None:
-                continue  # can't check this block right now
-            try:
-                times.append(attestation.verify_against_blockheader(digest, header))
-            except VerificationError as e:
-                raise TimestampError(
-                    f"the proof doesn't match Bitcoin block {attestation.height}"
-                ) from e
-    return datetime.fromtimestamp(min(times), UTC) if times else None
+    earliest time among the blocks it names that check out (see ``Block`` and
+    ``confirmations``). None while pending or if no block can be checked yet. Raises
+    TimestampError if a block doesn't match the proof, a header is invalid, or the proof
+    is damaged."""
+    found = confirmations(proof, fetch_blocks(bitcoin_blocks(proof)))
+    times = [c.block.time for c in found if c.block is not None]
+    return min(times) if times else None
 
 
-def _block_header(http: httpx.Client, height: int) -> CBlockHeader | None:
-    """Block ``height``'s header, if every explorer gives the same valid one; None if
-    they can't be reached or don't agree yet."""
+def _fetch_block(http: httpx.Client, height: int) -> Block | None:
+    """Block ``height``, if every explorer gives the same valid header; None if they
+    can't be reached or don't agree yet."""
     answers: set[tuple[str, str]] = set()
     for explorer in EXPLORERS:
         try:
@@ -176,10 +236,11 @@ def _block_header(http: httpx.Client, height: int) -> CBlockHeader | None:
         return None  # e.g. one lags, or a fresh block was briefly replaced: check later
     ((block_hash, raw),) = answers
     try:
-        header = CBlockHeader.deserialize(bytes.fromhex(raw))
-        if b2lx(header.GetHash()) != block_hash:
-            raise ValueError("header doesn't hash to its block")
-        CheckBlockHeader(header, cur_time=header.nTime)  # proof of work; not our clock
-    except Exception as e:  # python-bitcoinlib raises several kinds
+        header = bytes.fromhex(raw)
+    except ValueError as e:
         raise TimestampError(f"Bitcoin block {height}'s header is invalid ({e})") from e
-    return header
+    return Block.check(height, block_hash, header, [_host(e) for e in EXPLORERS])
+
+
+def _host(url: str) -> str:
+    return urlsplit(url).hostname or url

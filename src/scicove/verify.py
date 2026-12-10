@@ -1,0 +1,244 @@
+"""Checking one signer's .cove file for a work (docs/spec.md, "Verify").
+
+No network access: ``needs`` says what to fetch (the signer's ORCID bio and the Bitcoin
+blocks the proof names), and the caller passes the results to ``verify``. The CLI fetches
+with httpx, a web page with the browser. Each check carries its evidence as sentences,
+so every front end can show the same detail.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+
+from scicove import sshsig
+from scicove.cove import Cove, InvalidCoveError, parse_cove, timestamped_data
+from scicove.errors import ScienceCoveError
+from scicove.keys import fingerprint
+from scicove.records import InvalidRecordError, Record, parse_record
+from scicove.signing import WORK_NAMESPACE, signature_public_key
+from scicove.timestamps import (
+    Block,
+    TimestampError,
+    bitcoin_blocks,
+    confirmations,
+    hash_matches,
+    pending_calendars,
+)
+
+_UNCERTAINTY = timedelta(hours=2)  # how far a block's time may be from the real time
+
+
+class Outcome(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    PENDING = "pending"
+    UNCERTAIN = "uncertain"
+    UNKNOWN = "couldn't check"
+    SKIPPED = "not checked"  # an earlier check failed in a way that leaves nothing to check
+
+
+class Result(StrEnum):
+    VALID = "valid"
+    INVALID = "invalid"
+    PENDING = "pending"
+    UNCERTAIN = "uncertain"
+    UNKNOWN = "couldn't check"
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str  # "file", "signature", "key" or "timestamp"
+    outcome: Outcome
+    summary: str  # one line
+    details: tuple[str, ...] = ()  # the evidence, one sentence each
+
+
+@dataclass(frozen=True)
+class Bio:
+    """What the signer's ORCID record says."""
+
+    keys: Mapping[str, str | None]  # key fingerprint -> replaced time (None while active)
+    name: str | None = None  # the record's public name
+
+
+@dataclass(frozen=True)
+class Needs:
+    """What to fetch before calling ``verify``."""
+
+    orcid: str | None  # whose bio to read
+    blocks: tuple[int, ...]  # the Bitcoin blocks the proof names
+
+
+@dataclass(frozen=True)
+class Report:
+    orcid: str | None
+    record: Record | None
+    checks: tuple[Check, ...]
+
+    @property
+    def result(self) -> Result:
+        outcomes = {check.outcome for check in self.checks}
+        if Outcome.FAIL in outcomes:
+            return Result.INVALID
+        if outcomes & {Outcome.UNKNOWN, Outcome.SKIPPED}:
+            return Result.UNKNOWN
+        if Outcome.PENDING in outcomes:
+            return Result.PENDING
+        if Outcome.UNCERTAIN in outcomes:
+            return Result.UNCERTAIN
+        return Result.VALID
+
+
+def needs(cove: bytes) -> Needs:
+    """The bio and blocks ``verify`` needs for ``cove``; nothing if it can't be read."""
+    try:
+        parsed = parse_cove(cove)
+        orcid = parse_record(parsed.statement).orcid
+        blocks = tuple(bitcoin_blocks(parsed.proof)) if parsed.proof else ()
+    except (InvalidCoveError, InvalidRecordError, TimestampError):
+        return Needs(None, ())
+    return Needs(orcid, blocks)
+
+
+def verify(
+    content_sha256: str, cove: bytes, bio: Bio | None, blocks: Mapping[int, Block | None]
+) -> Report:
+    """Check ``cove`` for the work whose SHA-256 is ``content_sha256``. ``bio`` is None if
+    the signer's ORCID record couldn't be read; ``blocks`` maps each block in ``needs`` to
+    the fetched block, or None if it couldn't be fetched."""
+    try:
+        parsed = parse_cove(cove)
+        record = parse_record(parsed.statement)
+    except (InvalidCoveError, InvalidRecordError) as e:
+        failed = Check("file", Outcome.FAIL, f"Not a valid .cove file for a work: {e}.")
+        skipped = [Check(name, Outcome.SKIPPED, "Not checked.") for name in _LATER_CHECKS]
+        return Report(None, None, (failed, *skipped))
+
+    key_check, public_key = _signature(parsed)
+    listed = _key(record.orcid, public_key, bio)
+    replaced = bio.keys.get(fingerprint(public_key)) if bio and public_key else None
+    checks = (
+        _file(content_sha256, record),
+        key_check,
+        listed,
+        _timestamp(parsed, blocks, replaced, known=listed.outcome == Outcome.PASS),
+    )
+    return Report(record.orcid, record, checks)
+
+
+_LATER_CHECKS = ("signature", "key", "timestamp")
+
+
+def _file(content_sha256: str, record: Record) -> Check:
+    details: tuple[str, ...] = ()
+    if record.in_reply_to_sha256:
+        details = (f"Replies to the file with SHA-256 {_short(record.in_reply_to_sha256)}",)
+    if content_sha256 != record.content_sha256:
+        summary = (
+            f"The file (SHA-256 {_short(content_sha256)}) isn't the one signed "
+            f"({_short(record.content_sha256)})."
+        )
+        return Check("file", Outcome.FAIL, summary, details)
+    summary = f"The file matches the record (SHA-256 {_short(content_sha256)})."
+    return Check("file", Outcome.PASS, summary, details)
+
+
+def _signature(cove: Cove) -> tuple[Check, str | None]:
+    """The signature check, and the signer's public key if it could be read."""
+    try:
+        public_key = signature_public_key(cove.signature)
+    except ScienceCoveError as e:  # including a key type Science Cove doesn't accept
+        return Check("signature", Outcome.FAIL, f"The signature can't be read: {e}."), None
+    key_type = public_key.split()[0]
+    details: tuple[str, ...] = ()
+    if key_type.startswith("sk-"):
+        details = ("Made on a security key, such as a YubiKey, which was touched.",)
+    if key_type == "ssh-mldsa44-ed25519":
+        details = ("Post-quantum: its ML-DSA-44 and Ed25519 parts both verify.",)
+    try:
+        valid = sshsig.verify(cove.statement, cove.signature, WORK_NAMESPACE, public_key)
+    except ScienceCoveError as e:  # e.g. no ML-DSA in this environment
+        summary = f"Couldn't check the signature: {e}."
+        return Check("signature", Outcome.UNKNOWN, summary), public_key
+    if not valid:
+        summary = "The signature is invalid: the record was changed or signed with another key."
+        return Check("signature", Outcome.FAIL, summary), public_key
+    summary = f"Valid signature by {key_type} key {_short(fingerprint(public_key))}"
+    return Check("signature", Outcome.PASS, summary, details), public_key
+
+
+def _key(orcid: str, public_key: str | None, bio: Bio | None) -> Check:
+    if public_key is None:
+        return Check("key", Outcome.SKIPPED, "Not checked: the signature's key can't be read.")
+    if bio is None:
+        return Check("key", Outcome.UNKNOWN, f"Couldn't read the ORCID record of {orcid}.")
+    who = f"{bio.name} ({orcid})" if bio.name else orcid
+    if fingerprint(public_key) not in bio.keys:
+        return Check("key", Outcome.FAIL, f"Not listed in the ORCID bio of {who}.")
+    replaced = bio.keys[fingerprint(public_key)]
+    state = f"replaced {replaced}" if replaced else "active"
+    return Check("key", Outcome.PASS, f"Listed as {state} in the ORCID bio of {who}.")
+
+
+def _timestamp(
+    cove: Cove, blocks: Mapping[int, Block | None], replaced: str | None, *, known: bool
+) -> Check:
+    """``known``: whether ``replaced`` came from the bio (else the key's period is unknown)."""
+    if cove.proof is None:
+        return Check("timestamp", Outcome.PENDING, "Not timestamped yet.")
+    try:
+        if not hash_matches(cove.proof, timestamped_data(cove)):
+            summary = "The timestamp proof is for something else, not this record and signature."
+            return Check("timestamp", Outcome.FAIL, summary)
+        calendars = pending_calendars(cove.proof)
+        found = confirmations(cove.proof, blocks)
+    except TimestampError as e:
+        return Check("timestamp", Outcome.FAIL, f"The timestamp proof is invalid: {e}.")
+
+    if not found:
+        summary = "Pending. Not confirmed yet, usually takes a few hours."
+        details = (f"Waiting on calendars: {', '.join(calendars)}.",) if calendars else ()
+        return Check("timestamp", Outcome.PENDING, summary, details)
+    details = tuple(
+        f"Block {c.height} via {', '.join(c.calendars) or 'an unnamed calendar'}"
+        + (f"; header from {' and '.join(c.block.sources)}." if c.block else ": not fetched.")
+        for c in found
+    )
+    checked = [c.block for c in found if c.block is not None]
+    if not checked:
+        summary = "Couldn't check the timestamp: its confirmation couldn't be fetched."
+        return Check("timestamp", Outcome.UNKNOWN, summary, details)
+
+    first = min(checked, key=lambda block: block.time)
+    when = f"Timestamped at {_time(first.time)} (± 2 h)"
+    if not known:
+        return Check("timestamp", Outcome.PASS, f"{when}.", details)
+    if replaced is None:
+        return Check("timestamp", Outcome.PASS, f"{when}, while the key was active.", details)
+    try:
+        end = datetime.strptime(replaced, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        summary = f"Couldn't compare with the key's replaced time {replaced!r}."
+        return Check("timestamp", Outcome.UNKNOWN, summary, details)
+    if first.time < end - _UNCERTAINTY:
+        summary = f"{when}, before the key was replaced at {_time(end)}."
+        return Check("timestamp", Outcome.PASS, summary, details)
+    if any(c.block is None and c.height < first.height for c in found):
+        # An earlier block, not fetched, might show it was stamped in time.
+        summary = f"{when}; an earlier block couldn't be fetched to compare with {_time(end)}."
+        return Check("timestamp", Outcome.UNKNOWN, summary, details)
+    if first.time > end + _UNCERTAINTY:
+        summary = f"{when}, after the key was replaced at {_time(end)}: it doesn't count."
+        return Check("timestamp", Outcome.FAIL, summary, details)
+    summary = f"{when}, within 2 hours of the key's replacement at {_time(end)}: too close to tell."
+    return Check("timestamp", Outcome.UNCERTAIN, summary, details)
+
+
+def _short(value: str) -> str:
+    """A hash or fingerprint's first 12 characters, enough to recognise it."""
+    return value.removeprefix("SHA256:")[:12] + "…"
+
+
+def _time(moment: datetime) -> str:
+    return f"{moment:%Y-%m-%d %H:%M} UTC"
