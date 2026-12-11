@@ -7,6 +7,7 @@
     key-statement.cove      statement linking the key to the ORCID iD, signed and timestamped
 """
 
+import contextlib
 import os
 import tomllib
 from dataclasses import dataclass
@@ -81,7 +82,7 @@ def update_proof(path: Path) -> list[int] | None:
     else:
         raise TimestampError(f"{path} has a proof for something else (its hash doesn't match)")
     if proof != cove.proof:
-        _write_atomic(path, make_cove(Cove(cove.statement, cove.signature, proof)))
+        write_atomic(path, make_cove(Cove(cove.statement, cove.signature, proof)))
     return bitcoin_blocks(proof)
 
 
@@ -117,14 +118,19 @@ def load(root: Path) -> Config | None:
 def save(root: Path, config: Config) -> None:
     text = tomli_w.dumps({"orcid": config.orcid, "key": str(config.key)})
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _write_atomic(config_path(root), text.encode())
+    write_atomic(config_path(root), text.encode())
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
+def write_atomic(path: Path, data: bytes) -> None:
     """Write ``path`` all at once, so a crash never leaves it half-written."""
     temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("wb") as file:
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())  # on disk before the rename, so a power cut can't empty it
-    temporary.replace(path)
+    try:
+        with temporary.open("wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())  # on disk before the rename, so a power cut can't empty it
+        temporary.replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):  # e.g. a full disk: leave nothing behind
+            temporary.unlink(missing_ok=True)
+        raise

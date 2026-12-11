@@ -22,10 +22,17 @@ from scicove.errors import ScienceCoveError
 _SIGNATURE = b"SSH SIGNATURE"
 _PROOF = b"OPENTIMESTAMPS PROOF"
 _WIDTH = 70
+# FILE.<ORCID>.cove: the .cove file an ORCID iD's holder made for a work named FILE.
+COVE_NAME = re.compile(r"(?P<work>.+)\.(?P<orcid>[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X])\.cove")
 
 
 class InvalidCoveError(ScienceCoveError, ValueError):
     """Not a valid .cove file."""
+
+
+def cove_name(work_name: str, orcid: str) -> str:
+    """The name of the .cove file ``orcid``'s holder makes for a work named ``work_name``."""
+    return f"{work_name}.{orcid}.cove"
 
 
 @dataclass(frozen=True)

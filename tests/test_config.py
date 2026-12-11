@@ -136,3 +136,12 @@ def test_update_proofs_confirmed_and_damaged(tmp_path: Path) -> None:
     path.write_bytes(b"damaged")
     with pytest.raises(InvalidCoveError):
         config.update_proofs(tmp_path)
+
+
+def test_write_atomic_leaves_nothing_behind_when_it_fails(tmp_path: Path) -> None:
+    target = tmp_path / "paper.pdf.0000-0002-1825-0097.cove"
+    target.mkdir()  # a folder in the way: the rename fails
+    (target / "inside").write_text("x")
+    with pytest.raises((IsADirectoryError, PermissionError)):  # PermissionError on Windows
+        config.write_atomic(target, b"data")
+    assert sorted(p.name for p in tmp_path.iterdir()) == [target.name]  # no .tmp file

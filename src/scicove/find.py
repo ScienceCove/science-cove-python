@@ -6,17 +6,15 @@ such as a second download saved as ``paper (1).pdf``, still finds them. A folder
 matched by name: other files in it are never read, so a folder of large files stays fast.
 """
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from scicove.cove import InvalidCoveError, parse_cove
+from scicove.cove import COVE_NAME, InvalidCoveError, parse_cove
 from scicove.records import InvalidRecordError, file_sha256, parse_record
 
 MAX_COVE_BYTES = 1 << 20  # a post-quantum .cove file is about 9 KB
-_COVE_NAME = re.compile(r"(.+)\.[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]\.cove")
 
 
 @dataclass(frozen=True)
@@ -128,18 +126,18 @@ def _coves_in(folder: Path) -> list[Path]:
 
 def _names(cove: Path, work: Path) -> bool:
     """Whether ``cove`` is named for ``work`` and sits next to it."""
-    match = _COVE_NAME.fullmatch(cove.name)
+    match = COVE_NAME.fullmatch(cove.name)
     return (
         match is not None
-        and match[1] == work.name
+        and match["work"] == work.name
         and cove.parent.resolve() == work.parent.resolve()
     )
 
 
 def _named_work(cove: Path) -> Path | None:
     """The work ``cove`` is named for, if it's next to it."""
-    match = _COVE_NAME.fullmatch(cove.name)
-    work = cove.parent / match[1] if match else None
+    match = COVE_NAME.fullmatch(cove.name)
+    work = cove.parent / match["work"] if match else None
     return work if work and work.is_file() else None
 
 
