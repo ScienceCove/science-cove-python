@@ -244,10 +244,24 @@ def _timestamp(
     return Check("timestamp", Outcome.UNCERTAIN, summary, details), first
 
 
+# Characters that look like a double quote, so a name can't seem to close its quotes early.
+_LOOKALIKE_QUOTES = str.maketrans(
+    dict.fromkeys("\u201c\u201d\u201e\u201f\u2033\u02dd\u05f4\uff02", '"')
+)
+_MAX_NAME = 100  # characters; a longer name could push the iD out of view
+
+
 def signer(orcid: str, name: str | None) -> str:
     """An ORCID iD with its record's name: the iD first, as it's the identity; the name
-    quoted, as anyone can type anything there, e.g. someone else's name and iD."""
-    return f'{orcid} "{name}"' if name else orcid
+    quoted, as anyone can type anything there, e.g. someone else's name and iD. Quotes in
+    the name (and lookalikes) are escaped, so it can't seem to end early, as in
+    `0000-0002-1825-0097 "Ada\\" and 0000-0001-5000-0007 \\"Grace"`."""
+    if not name:
+        return orcid
+    if len(name) > _MAX_NAME:
+        name = name[:_MAX_NAME] + "…"
+    quoted = name.translate(_LOOKALIKE_QUOTES).replace("\\", "\\\\").replace('"', '\\"')
+    return f'{orcid} "{quoted}"'
 
 
 def _short(value: str) -> str:

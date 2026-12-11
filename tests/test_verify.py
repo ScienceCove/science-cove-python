@@ -16,7 +16,7 @@ from scicove.keys import fingerprint
 from scicove.records import file_sha256
 from scicove.signing import signature_public_key
 from scicove.timestamps import Block, Confirmation
-from scicove.verify import Bio, Check, Needs, Outcome, Report, Result, needs, verify
+from scicove.verify import Bio, Check, Needs, Outcome, Report, Result, needs, signer, verify
 
 VECTORS = Path(__file__).parent / "vectors"
 WORKS = VECTORS / "works"
@@ -226,3 +226,29 @@ def test_the_wrong_block(recorded_blocks: dict[int, Block]) -> None:
     wrong: dict[int, Block | None] = {**blocks, first.height: replace(other, height=first.height)}
     report = verify(file_sha256(PAPER), PAPER_COVE, BIO, wrong)
     assert check(report, "timestamp").outcome == Outcome.FAIL
+
+
+IDENTITY = "0000-0002-1825-0097"
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        (None, IDENTITY),
+        ("", IDENTITY),
+        ("Josiah Carberry", f'{IDENTITY} "Josiah Carberry"'),
+        # A name can't close its quotes early to add a second signer...
+        (
+            'Ada Lovelace" and 0000-0001-5000-0007 "Grace Hopper',
+            f'{IDENTITY} "Ada Lovelace\\" and 0000-0001-5000-0007 \\"Grace Hopper"',
+        ),
+        # ...nor with a backslash that would cancel the escape...
+        ('Ada\\" 0000-0001-5000-0007 "Ada', f'{IDENTITY} "Ada\\\\\\" 0000-0001-5000-0007 \\"Ada"'),
+        # ...nor with characters that look like quotes.
+        ("Ada\uff02 and \u201cGrace\u201d", f'{IDENTITY} "Ada\\" and \\"Grace\\""'),
+        # A long name can't push the iD out of view.
+        ("A" * 150, f'{IDENTITY} "{"A" * 100}…"'),
+    ],
+)
+def test_signer_name_cannot_pass_for_more(name: str | None, shown: str) -> None:
+    assert signer(IDENTITY, name) == shown
