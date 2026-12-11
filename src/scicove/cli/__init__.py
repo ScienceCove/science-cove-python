@@ -2,7 +2,9 @@
 
 import json
 import os
+import re
 import shutil
+import time
 import traceback
 import unicodedata
 from collections import Counter
@@ -14,8 +16,8 @@ from typing import Annotated
 
 import typer
 
-from scicove import __version__, config, sshsig
-from scicove.cove import Cove, InvalidCoveError, make_cove, parse_cove
+from scicove import __version__, config, sshsig, works
+from scicove.cove import Cove, InvalidCoveError, cove_name, make_cove, parse_cove
 from scicove.errors import ScienceCoveError
 from scicove.find import MAX_COVE_BYTES, Pair, find
 from scicove.keys import (
@@ -39,7 +41,8 @@ from scicove.orcid import (
     gen_bio_key_text,
     parse_orcid,
 )
-from scicove.signing import KEY_NAMESPACE, sign, signature_public_key, verify
+from scicove.records import InvalidRecordError, Record, file_sha256, make_record, parse_record
+from scicove.signing import KEY_NAMESPACE, WORK_NAMESPACE, sign, signature_public_key, verify
 from scicove.timestamps import (
     Block,
     TimestampError,
@@ -50,6 +53,8 @@ from scicove.timestamps import (
 )
 from scicove.verify import Bio, Outcome, Report, Result, needs, signer
 from scicove.verify import verify as verify_cove
+
+_WAIT_SECONDS = 120  # how often `sign --wait` asks the calendars
 
 app = typer.Typer(
     name="sci-cove",
@@ -356,6 +361,10 @@ def status() -> None:
             timestamp = f"finalized at {when:%Y-%m-%d %H:%M} UTC (± 2 hours)"
         waiting += when is None
 
+    works_line, works_waiting, work_problems = _works_status(root)
+    waiting += works_waiting
+    problems += len(work_problems)
+
     _heading("Your Science Cove status")
     _orcid_line(settings.orcid, profile)
     typer.echo(f"Key          {key_line}")
@@ -364,8 +373,41 @@ def status() -> None:
     for line in comparison:
         typer.echo(f"  {line}")
     typer.echo(f"Timestamp    {timestamp}")
+    if works_line is not None:
+        typer.echo(f"Works        {works_line}")
+    for problem in work_problems:
+        typer.echo(f"  PROBLEM: {_safe(problem)}")
     if problems or waiting:
         raise typer.Exit(1 if problems else 2)
+
+
+def _works_status(root: Path) -> tuple[str | None, bool, list[str]]:
+    """Finalize signed works' timestamps. A summary line (None if nothing is signed),
+    whether any is still waiting, and a problem for each damaged .cove file and each copy
+    next to a work that couldn't be updated."""
+    results, stale = works.update_proofs(root)
+    if not results:
+        return None, False, []
+    problems = [f"{p}: {r}" for p, r in results.items() if isinstance(r, ScienceCoveError)]
+    problems += [
+        f"couldn't update {s.copy} ({s.error.strerror or s.error}), so it's behind; "
+        f"copy {s.stored} over it before sharing it"
+        for s in stale
+    ]
+    counts = Counter(map(_proof_state, results.values()))
+    order = ("finalized", "pending", "not timestamped yet", "damaged")
+    parts = ", ".join(f"{counts[state]} {state}" for state in order if counts[state])
+    line = f"{len(results)} signed: {parts} (`sci-cove list` for details)"
+    return line, bool(counts["pending"] or counts["not timestamped yet"]), problems
+
+
+def _proof_state(result: list[int] | ScienceCoveError | None) -> str:
+    """What ``works.update_proofs`` found for one .cove file, in words."""
+    if isinstance(result, ScienceCoveError):
+        return "damaged"
+    if result is None:
+        return "not timestamped yet"
+    return "finalized" if result else "pending"
 
 
 def _table(rows: list[list[str]]) -> list[str]:
@@ -410,6 +452,337 @@ def _print_bio_instructions(keys: Sequence[Key]) -> None:
         "setup was done correctly.\n"
     )
     typer.echo(gen_bio_key_text(keys))
+
+
+@app.command("sign")
+def sign_command(
+    work: Annotated[
+        Path,
+        typer.Argument(
+            exists=True,
+            dir_okay=False,
+            metavar="FILE",
+            help="The file to sign.",
+            show_default=False,
+        ),
+    ],
+    in_reply_to: Annotated[
+        str | None,
+        typer.Option(
+            "--in-reply-to",
+            metavar="WORK",
+            help="The work this replies to, e.g. the paper a review is of: its file or SHA-256.",
+        ),
+    ] = None,
+    replace_signature: Annotated[
+        bool,
+        typer.Option(
+            "--replace",
+            help="Sign again if you already signed this file differently, e.g. with another "
+            "--in-reply-to, replacing that signature.",
+        ),
+    ] = False,
+    wait: Annotated[
+        bool,
+        typer.Option(
+            "--wait",
+            help="Wait for the timestamp to finalize (usually within a few hours), e.g. "
+            "before publishing the file or hosting it anywhere permanently.",
+        ),
+    ] = False,
+) -> None:
+    """Sign and timestamp a file, writing FILE.<ORCID>.cove next to it.
+
+    The .cove file can be shared right away, but wait for the timestamp to finalize
+    (usually within a few hours) before publishing the file or hosting it anywhere
+    permanently. `sci-cove status` shows when it has finalized, or use --wait.
+
+    Exit code 0: signed (or signed before); 1: not signed; 2: signed, but the
+    timestamp calendars couldn't be reached yet (`sci-cove status` retries).
+    """
+    root = config.data_dir()
+    settings = config.load(root)
+    history = config.key_history(root)
+    if settings is None or not history:
+        raise ScienceCoveError("Not set up yet; run `sci-cove init`")
+    orcid, current = settings.orcid, history[0].public_key
+    if key_fingerprint(settings.key) != fingerprint(current):
+        raise ScienceCoveError(f"{settings.key} isn't your current key; run `sci-cove status`")
+    if work.suffix == ".cove":
+        raise ScienceCoveError(f"{work} is a .cove file; sign the work it's for")
+    reply = _reply_sha256(in_reply_to) if in_reply_to is not None else None
+    _check_bio(orcid, current)
+
+    # What's there already: in the store (one .cove file per iD), and next to the file.
+    sha256 = file_sha256(work)
+    statement = make_record(Record(orcid, sha256, reply))
+    folder = works.works_dir(root) / sha256
+    previous = works.read_work(folder)
+    new_name = cove_name(previous.file if previous else work.name, orcid)
+    stored = next(iter(sorted(folder.glob(f"*.{orcid}.cove"))), folder / new_name)
+    stored_state = _state(stored, statement, current)
+    if stored_state == "other" and not replace_signature:
+        raise ScienceCoveError(_conflict(stored))
+    beside = work.parent / cove_name(work.name, orcid)
+    beside_state = _state(beside, statement, current)
+    if beside_state == "other" and _kept_in_store(root, beside):
+        beside_state = "earlier"  # e.g. for the file before it was edited: safe to replace
+    if beside_state == "other":
+        raise ScienceCoveError(f"{beside} holds a different signed record; move it to sign {work}")
+
+    signed_now = stored_state != "same"  # never sign again: the first timestamp must stand
+    if signed_now:
+        _sign_into_store(root, work, statement, settings.key, current, stored)
+    # Recorded before stamping, which can take a while: if that's interrupted, `status`
+    # still finds the work and stamps it.
+    record = previous or works.Work(folder, work.name, _now(), ())
+    if signed_now:  # e.g. with --replace: the date of the signature that's there now
+        record = replace(record, signed=_now())
+    path = str(work.absolute())  # as given: its .cove file goes next to this path
+    if path not in record.paths:
+        record = replace(record, paths=(*record.paths, path))
+    works.write_work(record)
+    if parse_cove(stored.read_bytes()).proof is None:  # finishing a proof is `status`'s job
+        config.update_proof(stored)  # so this only stamps
+    written, shared = _put_beside(beside, stored, beside_state in ("missing", "stale", "earlier"))
+    if stored_state == "other":
+        written += " It replaces your earlier signature of this file: if you shared that one,"
+        written += " copies elsewhere stay valid."
+    elif beside_state == "earlier":
+        written += " (The one for the earlier version is kept in the works store.)"
+
+    if not record.copied:
+        typer.echo(
+            f"Warning: {work.name} is over COVE_MAX_COPY_MB, so it wasn't copied into the store. "
+            "Keep it unchanged: verifying needs these exact bytes.",
+            err=True,
+        )
+    what = "Signed" if signed_now else f"Already signed on {record.signed[:10]}:"
+    typer.echo(f"{what} {_safe(work.name)} (SHA-256 {sha256[:12]}…).")
+    typer.echo(_safe(written))
+    blocks = works.claimed_blocks(shared)
+    if wait and not blocks:
+        typer.echo(
+            "Waiting for the timestamp to finalize, usually within a few hours (Ctrl-C stops"
+            " waiting; `sci-cove status` finishes it later)..."
+        )
+        try:
+            while not blocks:
+                time.sleep(_WAIT_SECONDS)
+                blocks = config.update_proof(stored)
+        except KeyboardInterrupt:  # it's signed all the same: say what to do with it
+            typer.echo("Stopped waiting.")
+        if stored.read_bytes() != shared:  # its proof moved on while waiting
+            written, _ = _put_beside(beside, stored, replaceable=False)
+            typer.echo(_safe(written))
+    typer.echo(_timestamp_advice(blocks))
+    if blocks is None:
+        raise typer.Exit(2)
+
+
+def _timestamp_advice(blocks: list[int] | None) -> str:
+    """What to do with a .cove file whose proof claims ``blocks``."""
+    if blocks is None:
+        return (
+            "Not timestamped yet: the calendars couldn't be reached. Don't share the .cove "
+            "file until `sci-cove status` has timestamped it."
+        )
+    if blocks:
+        return "The timestamp is finalized: ready to share and to publish."
+    return (
+        "The .cove file can be shared right away, but wait for the timestamp to finalize\n"
+        "(usually within a few hours) before publishing the file or hosting it anywhere\n"
+        "permanently. `sci-cove status` shows when it has finalized."
+    )
+
+
+def _sign_into_store(
+    root: Path, work: Path, statement: bytes, key: Path, public_key: str, cove_file: Path
+) -> None:
+    """Copy ``work`` into the store, sign ``statement`` and write ``cove_file`` (no proof
+    yet). If anything fails, even Ctrl-C at a passphrase or touch prompt, a store folder
+    made here is removed."""
+    folder = cove_file.parent
+    created = not folder.exists()
+    try:
+        works.store(root, work, folder.name)
+        signature = sign(statement, WORK_NAMESPACE, key)
+        if not sshsig.verify(statement, signature, WORK_NAMESPACE, public_key):
+            raise ScienceCoveError(f"{key} made a signature verifiers would reject")
+        config.write_atomic(cove_file, make_cove(Cove(statement, signature)))
+    except BaseException:
+        if created:
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+def _put_beside(beside: Path, stored: Path, replaceable: bool) -> tuple[str, bytes]:
+    """Copy the ``stored`` .cove file to ``beside``, next to the work, if what's there is
+    ``replaceable`` or the stored one is further along. Says what happened, and returns the
+    .cove file to share: whichever of the two is further along."""
+    data = stored.read_bytes()
+    shown = beside.absolute()
+    try:
+        old = beside.read_bytes() if beside.exists() else b""
+        if old != data and (replaceable or works.further_along(data, old)):
+            config.write_atomic(beside, data)
+            return f"Wrote {shown}.", data
+    except OSError as e:
+        return f"Couldn't write {shown} ({e.strerror or e}); it's in {stored.parent}.", data
+    if works.same_signature(old, data):
+        return f"{shown} is already there.", old if works.further_along(old, data) else data
+    return f"Left {shown} as it is: it holds another signature of this file.", data
+
+
+def _reply_sha256(text: str) -> str:
+    """The SHA-256 of the work replied to: given as one, or the hash of a file."""
+    if re.fullmatch(r"[0-9a-fA-F]{64}", text):
+        return text.lower()
+    path = Path(text).expanduser()
+    if path.is_file():
+        return file_sha256(path)
+    raise ScienceCoveError(f"--in-reply-to {text!r} is neither a file nor a SHA-256")
+
+
+def _check_bio(orcid: str, public_key: str) -> None:
+    """Refuse to sign with a key verifiers wouldn't accept: one not listed as active in the
+    ORCID bio. If ORCID can't be reached, warn and go on: verifiers check the bio anyway."""
+    key = fingerprint(public_key)
+    try:
+        _, listed = fetch_person(orcid)
+    except OrcidUnreachableError as e:
+        typer.echo(f"Warning: {_safe(e)}, so your ORCID bio wasn't checked.", err=True)
+        return
+    if key not in listed:
+        raise ScienceCoveError(
+            f"your ORCID bio doesn't list your key {key}, so verifiers would reject the "
+            "signature. Add it (`sci-cove orcid` prints the text), then sign"
+        )
+    if listed[key] is not None:
+        raise ScienceCoveError(
+            f"your ORCID bio says your key {key} was replaced {listed[key]}; signatures made "
+            "with it now don't count. Run `sci-cove status`"
+        )
+
+
+def _kept_in_store(root: Path, cove_file: Path) -> bool:
+    """Whether the works store holds the same signature as ``cove_file``, with a timestamp
+    at least as far along, so replacing it loses nothing."""
+    try:
+        data = cove_file.read_bytes()
+        signed_for = parse_record(parse_cove(data).statement).content_sha256
+    except (OSError, InvalidCoveError, InvalidRecordError):
+        return False
+    kept = (c.read_bytes() for c in (works.works_dir(root) / signed_for).glob("*.cove"))
+    return any(works.same_signature(k, data) and not works.further_along(data, k) for k in kept)
+
+
+def _state(cove_file: Path, statement: bytes, current_key: str) -> str:
+    """How ``cove_file`` relates to the record about to be signed: "missing"; "same" (that
+    record, validly signed); "stale" (that record, but its signature doesn't verify, or it
+    was never timestamped and is by a key that's no longer current, so stamping it now
+    would be too late: either way it's signed again); or "other"."""
+    try:
+        cove = parse_cove(cove_file.read_bytes())
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, InvalidCoveError):  # e.g. unreadable, or a folder
+        return "other"
+    if cove.statement != statement:
+        return "other"
+    try:
+        signer_key = signature_public_key(cove.signature)
+        if not sshsig.verify(cove.statement, cove.signature, WORK_NAMESPACE, signer_key):
+            return "stale"  # damaged or tampered with
+    except ScienceCoveError:
+        return "stale"
+    if cove.proof is None and fingerprint(signer_key) != fingerprint(current_key):
+        return "stale"
+    return "same"
+
+
+def _conflict(existing: Path) -> str:
+    """Why the stored .cove file ``existing`` stops this file being signed as asked."""
+    try:
+        record = parse_record(parse_cove(existing.read_bytes()).statement)
+    except (OSError, InvalidCoveError, InvalidRecordError):
+        return f"{existing} is unreadable or damaged; add --replace to sign again"
+    reply = record.in_reply_to_sha256
+    was = f"as a reply to {reply[:12]}…" if reply else "without --in-reply-to"
+    return f"you already signed this file {was}; to sign it as asked instead, add --replace"
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@app.command("list")
+def list_command(
+    text: Annotated[
+        str | None, typer.Argument(help="Only files whose path contains this.", show_default=False)
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the list as JSON.")] = False,
+) -> None:
+    """List your signed works by the file they were signed from, newest first.
+
+    Works offline: "finalized" is what the timestamp proof claims; `sci-cove
+    verify` checks it.
+    """
+    found = [
+        (path, work, *_work_state(work))
+        for work in works.works(config.data_dir())
+        for path in work.paths
+        if text is None or text in path
+    ]
+    found.sort(key=lambda row: row[1].signed, reverse=True)  # newest first...
+    found.sort(key=lambda row: row[0])  # ...within each path (the sort is stable)
+    if as_json:
+        rows = [
+            {
+                "path": path,
+                "sha256": work.sha256,
+                "signed": work.signed,
+                "state": state,
+                "bitcoin_blocks": blocks,
+                "copied": work.copied,
+            }
+            for path, work, state, blocks in found
+        ]
+        typer.echo(
+            json.dumps({"version": _JSON_VERSION, "works": rows}, indent=2, ensure_ascii=True)
+        )
+        return
+    if not found:
+        typer.echo("No signed works" + (f" matching {_safe(text)!r}" if text else "") + ".")
+        return
+    last = None
+    for path, work, state, _ in found:
+        if path != last:
+            typer.echo(_safe(_tilde(path)))
+            last = path
+        typer.echo(f"  {work.signed[:10]}  {work.sha256[:12]}…  {state}")
+
+
+def _tilde(path: str) -> str:
+    """``path``, with ~ for the home folder if it's in it."""
+    home = Path.home()
+    return str("~" / Path(path).relative_to(home)) if Path(path).is_relative_to(home) else path
+
+
+def _work_state(work: works.Work) -> tuple[str, list[int]]:
+    """A stored work's timestamp state, from its .cove file, offline."""
+    coves = sorted(work.folder.glob("*.cove"))
+    if not coves:
+        return "no .cove file", []
+    try:
+        blocks = works.claimed_blocks(coves[0].read_bytes())
+    except (OSError, InvalidCoveError, TimestampError):
+        return "damaged: `sci-cove status` says why", []
+    if blocks is None:
+        return "not timestamped yet: don't share yet", []
+    if not blocks:
+        return "pending: ready to share, not to publish", []
+    return "finalized: ready to publish", blocks
 
 
 @app.command("verify")
