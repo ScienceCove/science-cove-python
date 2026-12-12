@@ -1,4 +1,4 @@
-"""Checking one signer's .cove file for a work (docs/spec.md, "Verify").
+"""Checking one signer's .cove file for a work.
 
 No network access: ``needs`` says what to fetch (the signer's ORCID bio and the Bitcoin
 blocks the proof names), and the caller passes the results to ``verify``. The CLI fetches

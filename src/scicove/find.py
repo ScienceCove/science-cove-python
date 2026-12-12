@@ -1,6 +1,6 @@
 """Pairing works with their .cove files, from the paths someone wants verified.
 
-A work's .cove files sit next to it, named ``F.<ORCID>.cove`` (docs/spec.md). A work named
+A work's .cove files sit next to it, named ``F.<ORCID>.cove``. A work named
 directly is also matched by content (the record's ``content-sha256``), so a renamed copy,
 such as a second download saved as ``paper (1).pdf``, still finds them. A folder is only
 matched by name: other files in it are never read, so a folder of large files stays fast.
