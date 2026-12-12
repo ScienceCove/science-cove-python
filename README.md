@@ -4,6 +4,52 @@ Python library and CLI for Science Cove: verifiable authorship and timestamping 
 
 This work is still pre-alpha. It's a command-line tool, `sci-cove`, built on a Python package, `scicove`, that will become a small library for other tools to use. Both are installed from PyPI as `sci-cove`.
 
+## Install
+
+Science Cove needs Python 3.11 or later and OpenSSH (`ssh-keygen`), which macOS, Linux and Windows 10 or later include. Post-quantum keys need OpenSSH 10.6 or later.
+
+Until the first release is on PyPI, install it from GitHub with [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/):
+
+```
+uv tool install git+https://github.com/ScienceCove/science-cove-python
+```
+
+## Workflow
+
+1. **Set up a key and link it to your ORCID iD (only done once).**
+   ```
+   sci-cove init
+   ```
+   Paste the lines it prints into your ORCID biography (ensure your bio visibility is set to `everyone`). `sci-cove status` checks that this was done properly.
+
+2. **Sign the exact file you'll share.**
+   ```
+   sci-cove sign paper.pdf
+   ```
+   This writes the Science Cove record `paper.pdf.<ORCID>.cove` next to your paper: your signature and its timestamp. Sign the final bytes: for a LaTeX paper, the PDF you downloaded (e.g. from Overleaf), as recompiling makes a different file. Each co-author signs the same file with their own iD. For a review, name the work it reviews: `sci-cove sign review.pdf --in-reply-to paper.pdf`.
+
+3. **Share it right away, but publish only once the timestamp is final.** `sign` gives the file a pending timestamp at once, and it can be finalized a few hours later. While it's pending, you can send the `.cove` file to people, but wait until the timestamp is finalized before publishing the paper/.cove files or hosting them anywhere permanently.
+
+   To finalize a timestamp:
+   ```
+   sci-cove status        # finalizes pending timestamps, if they're ready
+   sci-cove list          # shows which works are ready to publish
+   ```
+   Or have `sign` wait until it's final: `sci-cove sign --wait paper.pdf`.
+
+4. **Publish the file and its `.cove` files together**, e.g. in one Zenodo record, and cite that record.
+
+5. **Anyone can check it** with the `.cove` files next to the file:
+   ```
+   sci-cove verify paper.pdf
+   ```
+   Future work will add a web-based verifier, so anyone can check your signature and timestamp without installing the CLI.
+
+
+## What a `.cove` file proves
+
+A `.cove` file shows that someone holding a key listed on an ORCID record signed exactly this file, and that the file existed by a certain time, accurate to about two hours. It doesn't show that the signer wrote the content, or that the content is correct.
+
 
 ## CLI Commands
 
@@ -20,15 +66,10 @@ Later:
 sci-cove publish F    Upload a work (a paper or a review) and its confirmed .cove files to Zenodo
 ```
 
+## Contributing and Contact
 
-## Other
-- Storage in `~/.sciencecove/` (`COVE_DATA_DIR`).
-- A `.cove` file with a pending timestamp can be shared right away, but wait for its timestamp to finalize (usually within a few hours) before publishing the file or hosting it anywhere permanently. `sci-cove status` finalizes pending timestamps when possible, and `sign --wait` waits for it to be finalized during signing.
-- `status` works offline: checks it can't reach show "couldn't check". Exit codes: 0 fine, 1 problem, 2 pending.
+Contributions are welcome from anyone. Contact max@sciencecove.org for any questions/comments/concerns.
 
-Once the commands above (apart from `publish`) work for a single author, v0.1 will be released. From there, multi-author and double-anonymous workflows will be added.
-
-Additional future work is a static webpage for artifact verification: put in a paper and a .cove file, and it will check that the content, signature, timestamp, and ORCID information all align. An index is likely useful in the future as well.
 
 
 ## License
