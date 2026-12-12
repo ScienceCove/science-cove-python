@@ -29,3 +29,8 @@ sci-cove publish F    Upload a work (a paper or a review) and its confirmed .cov
 Once the commands above (apart from `publish`) work for a single author, v0.1 will be released. From there, multi-author and double-anonymous workflows will be added.
 
 Additional future work is a static webpage for artifact verification: put in a paper and a .cove file, and it will check that the content, signature, timestamp, and ORCID information all align. An index is likely useful in the future as well.
+
+
+## License
+
+Apache License 2.0: see [LICENSE](LICENSE).
