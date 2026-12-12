@@ -456,8 +456,8 @@ def test_list(signer: dict[str, str | None], paper: Path, tmp_path: Path) -> Non
     result = CliRunner().invoke(app, ["list"])
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
-    assert lines[0] == "~/notes.txt"
-    assert lines[2] == "~/papers/back-to-bits/paper.pdf"
+    assert lines[0] == str(Path("~", "notes.txt"))  # the system's own separators
+    assert lines[2] == str(Path("~", "papers", "back-to-bits", "paper.pdf"))
     assert lines[3].endswith("pending: ready to share, not to publish")
     assert lines[3][14:26] == file_sha256(paper)[:12]  # newest first
     assert len(lines) == 5

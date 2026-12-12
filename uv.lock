@@ -649,7 +649,7 @@ requires-dist = [
     { name = "opentimestamps", specifier = ">=0.4.5" },
     { name = "python-bitcoinlib", specifier = ">=0.11" },
     { name = "tomli-w", specifier = ">=1.0" },
-    { name = "typer", specifier = ">=0.15" },
+    { name = "typer", specifier = ">=0.16" },
 ]
 
 [package.metadata.requires-dev]

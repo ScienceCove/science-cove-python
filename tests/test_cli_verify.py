@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -160,6 +161,7 @@ def test_a_path_that_does_not_exist(tmp_path: Path) -> None:
     assert "does not exist" in result.output
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows file names can't hold control codes")
 def test_text_from_outside_cannot_control_the_terminal(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
