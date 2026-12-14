@@ -1,12 +1,14 @@
 """The ``sci-cove`` command line. The only module allowed to print or exit."""
 
 import contextlib
+import io
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 import traceback
 import unicodedata
@@ -1339,6 +1341,11 @@ def _trust_system_certificates() -> None:
 
 def main() -> None:
     _trust_system_certificates()
+    # Output redirected on Windows (a script, a CI log) is in the system's code page, where
+    # e.g. a Chinese file name can't be written: escape it, as Python does on stderr,
+    # rather than crash after signing and exit 1, "not signed".
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")  # pyright: ignore[reportUnknownMemberType]
     try:
         app()
     except ScienceCoveError as e:

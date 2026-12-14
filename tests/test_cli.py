@@ -370,6 +370,22 @@ def test_calendars_work_without_python_certificates() -> None:  # the real calen
     assert out.stdout.splitlines()[-1:] == ["stamped"], out.stderr
 
 
+def test_output_a_redirect_cant_encode_is_escaped(tmp_path: Path) -> None:
+    """As on Windows with output redirected: the system's code page, not UTF-8."""
+    env = {**os.environ, "COVE_DATA_DIR": str(tmp_path), "PYTHONIOENCODING": "cp1252"}
+    out = subprocess.run(
+        [sys.executable, "-m", "scicove", "list", "M\u00fcller\u2013\u6570\u636e"],
+        capture_output=True,
+        env=env,
+    )
+    assert out.returncode == 0, out.stderr
+    # What cp1252 has is written as it is; the rest is escaped, not a crash.
+    assert (
+        out.stdout.decode("cp1252")
+        == "No signed works matching 'M\u00fcller\u2013\\u6570\\u636e'.\n"
+    )
+
+
 def test_init_never_removes_a_folder_it_did_not_create(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
