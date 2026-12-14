@@ -326,6 +326,35 @@ def test_errors_are_printed_plainly(tmp_path: Path) -> None:
     assert out.stderr == "Error: Not set up yet; run `sci-cove init`\n"
 
 
+RUN_THE_COMMAND = """
+import ssl, sys
+from scicove import cli
+sys.argv = ["sci-cove", "--version"]
+try:
+    cli.main()
+except SystemExit:
+    pass
+"""
+
+
+def test_the_command_trusts_the_system_certificates() -> None:
+    code = RUN_THE_COMMAND + "import truststore\nprint(ssl.SSLContext is truststore.SSLContext)\n"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.splitlines()[-1] == "True"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="python.org's macOS Python")
+def test_calendars_work_without_python_certificates() -> None:  # the real calendars
+    """Python from python.org on macOS has no certificates until "Install Certificates":
+    the calendars were never reached, though ORCID (with certifi) was. Simulated by giving
+    OpenSSL no certificates; the command then uses the Keychain's."""
+    no_certificates = "import ssl\nssl.SSLContext.set_default_verify_paths = lambda self: None\n"
+    stamp = "from scicove import timestamps\ntimestamps.stamp(b'hello')\nprint('stamped')\n"
+    code = no_certificates + RUN_THE_COMMAND + stamp
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.stdout.splitlines()[-1:] == ["stamped"], out.stderr
+
+
 def test_init_never_removes_a_folder_it_did_not_create(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
