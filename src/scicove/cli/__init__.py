@@ -1351,3 +1351,7 @@ def main() -> None:
     except ScienceCoveError as e:
         typer.echo(f"Error: {_safe(e)}", err=True)
         raise SystemExit(1) from None
+    except OSError as e:  # e.g. a program that isn't there, a full disk, permission denied
+        where = f"{e.filename}: " if e.filename is not None else ""  # as cat and cp say it
+        typer.echo(f"Error: {_safe(where)}{_safe(e.strerror or e)}", err=True)
+        raise SystemExit(1) from None

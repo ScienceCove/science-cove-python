@@ -1,3 +1,4 @@
+import errno
 import os
 import shutil
 import subprocess
@@ -384,6 +385,22 @@ def test_output_a_redirect_cant_encode_is_escaped(tmp_path: Path) -> None:
         out.stdout.decode("cp1252")
         == "No signed works matching 'M\u00fcller\u2013\\u6570\\u636e'.\n"
     )
+
+
+def test_file_errors_are_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """e.g. a full disk: what and where, not a traceback. The name is escaped, as it can
+    come from outside."""
+
+    def disk_full() -> None:
+        raise OSError(errno.ENOSPC, "No space left on device", "paper\x1b[2J.pdf")
+
+    monkeypatch.setattr(scicove.cli, "app", disk_full)
+    with pytest.raises(SystemExit) as exit:
+        scicove.cli.main()
+    assert exit.value.code == 1
+    assert capsys.readouterr().err == "Error: paper\\x1b[2J.pdf: No space left on device\n"
 
 
 def test_init_never_removes_a_folder_it_did_not_create(
