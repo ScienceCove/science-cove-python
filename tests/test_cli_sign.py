@@ -224,7 +224,7 @@ def test_calendars_unreachable(
 ) -> None:
     monkeypatch.setattr(config, "stamp", timestamps.stamp)  # no calendars: fails
     result = sign(paper)
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 3, result.output
     assert "Not timestamped yet" in result.output
     beside = paper.parent / f"paper.pdf.{ORCID}.cove"
     assert parse_cove(beside.read_bytes()).proof is None
@@ -237,7 +237,7 @@ def test_calendars_unreachable(
     monkeypatch.setattr(scicove.cli, "fetch_listed_keys", listed)
     status = CliRunner().invoke(app, ["status"])
     assert "Works        1 signed: 1 pending (`sci-cove list` for details)" in status.output
-    assert status.exit_code == 2  # waiting
+    assert status.exit_code == 3  # waiting
     assert parse_cove(beside.read_bytes()).proof is not None
 
 
@@ -826,7 +826,7 @@ def test_a_never_stamped_signature_by_a_replaced_key_is_signed_again(
 ) -> None:
     """However long ago it was signed, a timestamp now would date it too late."""
     monkeypatch.setattr(config, "stamp", timestamps.stamp)  # no calendars: not stamped
-    assert sign(paper).exit_code == 2
+    assert sign(paper).exit_code == 3
     folder = store(tmp_path) / file_sha256(paper)
     work = works.read_work(folder)
     assert work is not None

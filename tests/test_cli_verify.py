@@ -135,7 +135,7 @@ def test_pending(folder: Path) -> None:
     cove = parse_cove((folder / PAPER_COVE).read_bytes())
     (folder / PAPER_COVE).write_bytes(make_cove(Cove(cove.statement, cove.signature)))
     result = run(folder / "paper.txt")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 3, result.output
     assert result.output.startswith("PENDING ")
     assert "signed by" in result.output  # the key is active, so a pending stamp is fine
     assert "Not timestamped yet." in result.output
@@ -147,7 +147,7 @@ def test_orcid_unreachable(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(scicove.cli, "_bio", unreachable)
     result = run(folder / "paper.txt")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 3, result.output
     assert result.output.startswith("COULDN'T CHECK ")
     assert f"Couldn't read the ORCID record of {ORCID}." in result.output
 
@@ -299,7 +299,7 @@ def test_an_invalid_block_header(folder: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(scicove.cli, "_block", REAL_BLOCK)
     monkeypatch.setattr(scicove.cli, "fetch_blocks", invalid)
     result = run(folder / "paper.txt")
-    assert result.exit_code == 2, result.output  # can't check, never invalid
+    assert result.exit_code == 3, result.output  # can't check, never invalid
     assert "its confirmation couldn't be fetched" in result.output
 
 
@@ -328,7 +328,7 @@ def test_a_locked_orcid_record_is_not_invalid(
     monkeypatch.setattr(scicove.cli, "_bio", REAL_BIO)
     monkeypatch.setattr(scicove.cli, "fetch_person", locked)
     result = run(folder / "paper.txt")
-    assert result.exit_code == 2, result.output  # usually lifted: can't check, not invalid
+    assert result.exit_code == 3, result.output  # usually lifted: can't check, not invalid
     assert result.output.startswith("COULDN'T CHECK ")
 
 

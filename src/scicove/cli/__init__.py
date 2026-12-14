@@ -452,8 +452,8 @@ def _describe(public_key: str) -> str:
 def status() -> None:
     """Check your setup, and finalize timestamps that are ready.
 
-    Exit code 0: all good; 1: something needs fixing; 2: waiting (a timestamp is
-    pending or ORCID couldn't be reached).
+    Exit code 0: all good; 1: something needs fixing; 2: wrong usage; 3: waiting (a
+    timestamp is pending, or ORCID couldn't be reached).
     """
     root = config.data_dir()
     settings = config.load(root)
@@ -551,7 +551,7 @@ def status() -> None:
     for problem in work_problems:
         typer.echo(f"  PROBLEM: {_safe(problem)}")
     if problems or waiting:
-        raise typer.Exit(1 if problems else 2)
+        raise typer.Exit(1 if problems else 3)
 
 
 def _works_status(root: Path) -> tuple[str | None, bool, list[str]]:
@@ -677,8 +677,8 @@ def sign_command(
     (usually within a few hours) before publishing the file or hosting it anywhere
     permanently. `sci-cove status` shows when it has finalized, or use --wait.
 
-    Exit code 0: signed (or signed before); 1: not signed; 2: signed, but the
-    timestamp calendars couldn't be reached yet (`sci-cove status` retries).
+    Exit code 0: signed (or signed before); 1: not signed; 2: wrong usage; 3: signed,
+    but the timestamp calendars couldn't be reached yet (`sci-cove status` retries).
     """
     root = config.data_dir()
     settings = config.load(root)
@@ -759,7 +759,7 @@ def sign_command(
             typer.echo(_safe(written))
     typer.echo(_timestamp_advice(blocks))
     if blocks is None:
-        raise typer.Exit(2)
+        raise typer.Exit(3)
 
 
 def _timestamp_advice(blocks: list[int] | None) -> str:
@@ -1080,8 +1080,8 @@ def verify_command(
     against its work, or a folder to check every .cove file in it (not in
     subfolders). Nothing is changed on disk.
 
-    Exit code 0: all valid; 1: something is invalid; 2: anything else
-    (pending, uncertain, couldn't check, or nothing to check).
+    Exit code 0: all valid; 1: something is invalid; 2: wrong usage or an error (e.g.
+    no .cove files found); 3: no verdict (pending, uncertain, or couldn't check).
     """
     # Exit code 1 must only ever mean "invalid", so nothing else may exit with it.
     try:
@@ -1107,8 +1107,10 @@ def verify_command(
     results = {one.report.result for one in checked}
     if Result.INVALID in results:
         raise typer.Exit(1)
-    if problems or results != {Result.VALID}:
+    if problems or not results:
         raise typer.Exit(2)
+    if results != {Result.VALID}:
+        raise typer.Exit(3)
 
 
 @dataclass(frozen=True)

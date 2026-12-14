@@ -47,6 +47,21 @@ def test_installed_command() -> None:
     assert out.stdout.strip() == f"sci-cove {__version__}"
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["sign", "no-such-file.pdf"],
+        ["sign", "--wiat", "paper.pdf"],  # a mistyped option
+        ["sign", "."],  # a folder
+        ["status", "--bogus"],
+        ["verify", "no-such-file.pdf"],
+    ],
+)
+def test_wrong_usage_exits_2(args: list[str]) -> None:
+    """2 never means "it worked, come back later": that's 3, so scripts can tell them apart."""
+    assert CliRunner().invoke(app, args).exit_code == 2
+
+
 def test_library_does_not_import_cli() -> None:
     """No library module (everything outside ``cli``) may pull in Typer."""
     code = """
@@ -397,7 +412,7 @@ def set_up(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_status_pending_timestamp(set_up: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(timestamps, "CALENDARS", REAL_CALENDARS)
     result = CliRunner().invoke(app, ["status"])
-    assert result.exit_code == 2, result.output  # waiting
+    assert result.exit_code == 3, result.output  # waiting
     assert "lists your keys correctly" in result.output
     assert "Timestamp    pending" in result.output  # stamped now: init had no calendars
     (key,) = config.key_history(set_up)
@@ -487,7 +502,7 @@ def test_status_orcid_offline(set_up: Path, monkeypatch: pytest.MonkeyPatch) -> 
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
     result = CliRunner().invoke(app, ["status"])
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 3, result.output
     assert "ORCID bio    couldn't check" in result.output
 
 
@@ -539,5 +554,5 @@ def test_status_damaged_key_statement(set_up: Path) -> None:
 def test_status_explorers_unreachable(confirmed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(timestamps, "EXPLORERS", ["https://127.0.0.1:9", "https://127.0.0.1:8"])
     result = CliRunner().invoke(app, ["status"])
-    assert result.exit_code == 2, result.output  # waiting, not a problem
+    assert result.exit_code == 3, result.output  # waiting, not a problem
     assert "finalized, but couldn't be checked (explorers unreachable)" in result.output
