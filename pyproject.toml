@@ -26,7 +26,9 @@ classifiers = [
 ]
 
 [project.urls]
+Homepage = "https://sciencecove.org"
 Repository = "https://github.com/ScienceCove/science-cove-python"
+Issues = "https://github.com/ScienceCove/science-cove-python/issues"
 
 [project.scripts]
 sci-cove = "scicove.cli:main"
