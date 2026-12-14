@@ -117,10 +117,14 @@ def _unique(paths: Sequence[Path]) -> list[Path]:
 
 
 def _coves_in(folder: Path) -> list[Path]:
-    """The .cove files directly in ``folder``, hidden ones left out. Only their names are
-    compared until one matches, so a folder of many other files costs one listing."""
+    """The .cove files directly in ``folder``, leaving out macOS's ``._`` files (another
+    file's metadata, written on e.g. USB drives), but not other hidden files: the .cove file
+    for ``.zenodo.json`` is ``.zenodo.json.<ORCID>.cove``. Only their names are compared
+    until one matches, so a folder of many other files costs one listing."""
     return sorted(
-        f for f in folder.iterdir() if f.suffix == ".cove" and f.name[0] != "." and f.is_file()
+        f
+        for f in folder.iterdir()
+        if f.suffix == ".cove" and not f.name.startswith("._") and f.is_file()
     )
 
 

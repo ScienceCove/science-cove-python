@@ -71,6 +71,21 @@ def test_a_folder(folder: Path) -> None:
     assert found.problems == ()
 
 
+def test_hidden_works(folder: Path) -> None:
+    """e.g. .zenodo.json, whose .cove file is hidden too; but not macOS's ._ metadata files."""
+    (folder / "paper.txt").rename(folder / ".paper.txt")
+    (folder / f"paper.txt.{ORCID}.cove").rename(folder / f".paper.txt.{ORCID}.cove")
+    (folder / f"._review.txt.{ORCID}.cove").write_bytes(b"macOS metadata, not a .cove file")
+    hidden = (".paper.txt", f".paper.txt.{ORCID}.cove")
+    assert pairs([folder / ".paper.txt"]) == [hidden]
+    found = find([folder])
+    assert [(p.work.name, p.cove.name) for p in found.pairs] == [
+        hidden,
+        ("review.txt", f"review.txt.{ORCID}.cove"),
+    ]
+    assert found.problems == ()
+
+
 def test_each_pair_once(folder: Path) -> None:
     paths = [folder, folder / "paper.txt", folder / f"paper.txt.{ORCID}.cove"]
     assert len(find(paths).pairs) == 2
