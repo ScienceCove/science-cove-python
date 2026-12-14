@@ -6,10 +6,13 @@ import pytest
 from scicove import works
 from scicove.cove import Cove, make_cove, parse_cove
 from scicove.errors import ScienceCoveError
+from scicove.keys import fingerprint
 from scicove.records import file_sha256
+from scicove.signing import signature_public_key
 
 VECTORS = Path(__file__).parent / "vectors"
 PAPER_COVE = (VECTORS / "works" / "paper.txt.0000-0002-1825-0097.cove").read_bytes()
+PAPER_KEY = fingerprint(signature_public_key(parse_cove(PAPER_COVE).signature))
 
 
 @pytest.fixture
@@ -99,7 +102,7 @@ def test_update_proofs_refreshes_only_the_same_record(root: Path, tmp_path: Path
     paths = (str(same / "paper.txt"), str(other / "paper.txt"))
     works.write_work(works.Work(folder, "paper.txt", "2026-12-10T00:00:00Z", paths))
 
-    assert works.update_proofs(root) == ({stored: [979483]}, [])
+    assert works.update_proofs(root, PAPER_KEY) == ({stored: [979483]}, [])
     assert (same / "paper.txt.0000-0002-1825-0097.cove").read_bytes() == PAPER_COVE
     assert (other / "paper.txt.0000-0002-1825-0097.cove").read_bytes() == b"someone else's file"
 
@@ -119,7 +122,7 @@ def test_a_copy_further_along_is_left_alone(
     paths = (str(tmp_path / "paper.txt"),)
     works.write_work(works.Work(folder, "paper.txt", "2026-12-10T00:00:00Z", paths))
 
-    assert works.update_proofs(root) == ({stored: []}, [])
+    assert works.update_proofs(root, PAPER_KEY) == ({stored: []}, [])
     assert stored.read_bytes() == unconfirmed(PAPER_COVE)
     assert (tmp_path / "paper.txt.0000-0002-1825-0097.cove").read_bytes() == PAPER_COVE
 
@@ -175,7 +178,7 @@ def test_a_copy_that_cant_be_updated_is_reported(
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(works, "write_atomic", read_only)
-    results, stale = works.update_proofs(root)
+    results, stale = works.update_proofs(root, PAPER_KEY)
     assert results == {stored: [979483]}
     assert [(s.copy, s.stored) for s in stale] == [
         (behind / "paper.txt.0000-0002-1825-0097.cove", stored)
@@ -196,4 +199,25 @@ def test_finalized_proofs_dont_ask_the_calendars(
         raise AssertionError("the calendars were asked")
 
     monkeypatch.setattr("scicove.config.upgrade", unreachable)
-    assert works.update_proofs(root) == ({stored: [979483]}, [])
+    assert works.update_proofs(root, PAPER_KEY) == ({stored: [979483]}, [])
+
+
+def test_a_never_stamped_cove_by_another_key_is_not_stamped(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A timestamp now would date it after that key was replaced: it could never count, and
+    `status` and `sign` would no longer see that the work needs signing again."""
+    folder = root / "works" / ("b" * 64)
+    folder.mkdir(parents=True)
+    parsed = parse_cove(PAPER_COVE)
+    stored = folder / "paper.txt.0000-0002-1825-0097.cove"
+    unstamped = make_cove(Cove(parsed.statement, parsed.signature))
+    stored.write_bytes(unstamped)
+    works.write_work(works.Work(folder, "paper.txt", "2026-12-10T00:00:00Z", ()))
+
+    def stamp(data: bytes) -> bytes:
+        raise AssertionError("stamped")
+
+    monkeypatch.setattr("scicove.config.stamp", stamp)
+    assert works.update_proofs(root, "SHA256:" + "A" * 43) == ({}, [])
+    assert stored.read_bytes() == unstamped

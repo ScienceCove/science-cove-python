@@ -536,7 +536,7 @@ def status() -> None:
             timestamp = f"finalized at {when:%Y-%m-%d %H:%M} UTC (± 2 hours)"
         waiting += when is None
 
-    works_line, works_waiting, work_problems = _works_status(root)
+    works_line, works_waiting, work_problems = _works_status(root, current)
     replaced = {fingerprint(k.public_key): k.replaced for k in history}
     work_problems += [
         f"{_tilde(work.paths[-1])} was signed with a replaced key, too late to count; once "
@@ -562,11 +562,12 @@ def status() -> None:
         raise typer.Exit(1 if problems else 3)
 
 
-def _works_status(root: Path) -> tuple[str | None, bool, list[str]]:
-    """Finalize signed works' timestamps. A summary line (None if nothing is signed),
-    whether any is still waiting, and a problem for each damaged .cove file and each copy
-    next to a work that couldn't be updated."""
-    results, stale = works.update_proofs(root)
+def _works_status(root: Path, current: str) -> tuple[str | None, bool, list[str]]:
+    """Finalize signed works' timestamps (``current``: your current key's fingerprint, as
+    ``works.update_proofs`` takes it). A summary line (None if nothing is signed), whether
+    any is still waiting, and a problem for each damaged .cove file and each copy next to a
+    work that couldn't be updated."""
+    results, stale = works.update_proofs(root, current)
     if not results:
         return None, False, []
     problems = [f"{p}: {r}" for p, r in results.items() if isinstance(r, ScienceCoveError)]

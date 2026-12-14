@@ -24,7 +24,9 @@ import tomli_w
 from scicove.config import update_proof, write_atomic
 from scicove.cove import COVE_NAME, InvalidCoveError, cove_name, parse_cove, timestamped_data
 from scicove.errors import ScienceCoveError
+from scicove.keys import fingerprint
 from scicove.records import file_sha256
+from scicove.signing import signature_public_key
 from scicove.timestamps import TimestampError, bitcoin_blocks, hash_matches
 
 DEFAULT_MAX_COPY_MB = 500
@@ -171,26 +173,41 @@ class StaleCopy:
 
 
 def update_proofs(
-    root: Path,
+    root: Path, current: str
 ) -> tuple[dict[Path, list[int] | ScienceCoveError | None], list[StaleCopy]]:
     """Stamp or upgrade every stored .cove file that isn't finalized (``update_proof``),
     and refresh its copies next to the work. For each stored .cove file: the Bitcoin
     blocks its proof claims ([] while pending), None if it couldn't be stamped yet, or the
     error if it's damaged. And the copies that couldn't be refreshed. A finalized one
-    doesn't need the calendars, so a calendar that's down can't slow every run."""
+    doesn't need the calendars, so a calendar that's down can't slow every run.
+
+    One never stamped and signed with a key other than ``current`` (your current key's
+    fingerprint) is left out: a timestamp now would date it after that key was replaced,
+    so it could never count, and it would hide that the work needs signing again."""
     results: dict[Path, list[int] | ScienceCoveError | None] = {}
     stale: list[StaleCopy] = []
     for work in works(root):
         for cove in sorted(work.folder.glob("*.cove")):
             try:
                 data = cove.read_bytes()
-                finalized = progress(data) == 2
-                results[cove] = claimed_blocks(data) if finalized else update_proof(cove)
-            except (InvalidCoveError, TimestampError) as e:
+                if progress(data) == 2:  # finalized
+                    results[cove] = claimed_blocks(data)
+                elif _unstamped_by_another_key(data, current):
+                    continue
+                else:
+                    results[cove] = update_proof(cove)
+            except ScienceCoveError as e:  # damaged: e.g. InvalidCoveError, TimestampError
                 results[cove] = e
                 continue
             stale += _refresh_copies(work, cove)
     return results, stale
+
+
+def _unstamped_by_another_key(data: bytes, current: str) -> bool:
+    """Whether the .cove file ``data`` has no proof yet and was signed with a key whose
+    fingerprint isn't ``current``. Raises ScienceCoveError if it's damaged."""
+    cove = parse_cove(data)
+    return cove.proof is None and fingerprint(signature_public_key(cove.signature)) != current
 
 
 def _refresh_copies(work: Work, cove: Path) -> list[StaleCopy]:

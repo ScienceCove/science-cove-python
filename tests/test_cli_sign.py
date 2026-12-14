@@ -824,7 +824,8 @@ def test_a_pending_signature_from_well_before_the_replacement_is_kept(
 def test_a_never_stamped_signature_by_a_replaced_key_is_signed_again(
     signer: dict[str, str | None], paper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """However long ago it was signed, a timestamp now would date it too late."""
+    """However long ago it was signed, a timestamp now would date it too late. `status`,
+    which `replace-key` says to run, leaves it unstamped and says to sign it again."""
     monkeypatch.setattr(config, "stamp", timestamps.stamp)  # no calendars: not stamped
     assert sign(paper).exit_code == 3
     folder = store(tmp_path) / file_sha256(paper)
@@ -833,7 +834,21 @@ def test_a_never_stamped_signature_by_a_replaced_key_is_signed_again(
     works.write_work(replace(work, signed="2026-12-01T08:00:00Z"))
     assert replace_key("-y").exit_code == 0
     paste_bio(signer, tmp_path)
+
+    def listed(orcid: str) -> dict[str, str | None]:
+        return signer
+
+    monkeypatch.setattr(scicove.cli, "fetch_listed_keys", listed)
+    monkeypatch.setattr(config, "stamp", pending_proof)  # the calendars are back
+    status = CliRunner().invoke(app, ["status"])
+    assert status.exit_code == 1, status.output
+    assert "was signed with a replaced key, too late to count" in status.output
+    (stored,) = folder.glob("*.cove")
+    assert parse_cove(stored.read_bytes()).proof is None  # not stamped too late
+
     assert sign(paper).output.startswith("Signed ")
+    (new, _) = keys(tmp_path)
+    assert signed_with(paper.parent / f"paper.pdf.{ORCID}.cove") == fingerprint(new.public_key)
 
 
 def test_status_and_list_name_works_to_sign_again(
