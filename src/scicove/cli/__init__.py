@@ -118,7 +118,11 @@ _NewPostQuantumKeyFlag = Annotated[
     ),
 ]
 _NoPassphrase = Annotated[
-    bool, typer.Option(help="Don't protect a new key with a passphrase (not recommended).")
+    bool,
+    typer.Option(
+        "--no-passphrase",  # named, or Typer adds a --no-no-passphrase to turn it off
+        help="Don't protect a new key with a passphrase (not recommended).",
+    ),
 ]
 _Yes = Annotated[bool, typer.Option("--yes", "-y", help="Approve the summary without asking.")]
 

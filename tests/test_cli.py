@@ -194,6 +194,15 @@ def test_init_new_post_quantum_key(home: Path, args: list[str], typed: str) -> N
     assert verify(cove.statement, cove.signature, KEY_NAMESPACE, key.public_key)
 
 
+@pytest.mark.parametrize("command", ["init", "replace-key"])
+def test_help_names_each_flag_once(command: str) -> None:
+    """A flag declared without its name gets an extra --no-... form from Typer."""
+    result = CliRunner().invoke(app, [command, "--help"], env={"COLUMNS": "100"})
+    assert result.exit_code == 0
+    assert "--no-passphrase" in result.output
+    assert "--no-no-" not in result.output
+
+
 def test_init_one_key_option_only(home: Path) -> None:
     result = CliRunner().invoke(app, [*INIT, "--new-key", "--new-security-key"])
     assert isinstance(result.exception, ScienceCoveError)
