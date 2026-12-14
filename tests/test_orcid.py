@@ -4,6 +4,7 @@ import pytest
 
 from scicove.keys import Key, fingerprint
 from scicove.orcid import (
+    UNREADABLE,
     InvalidOrcidError,
     OrcidLockedError,
     OrcidUnreachableError,
@@ -211,6 +212,46 @@ def test_listed_keys_keeps_lines_apart() -> None:
         f"{a} adopted 2026-11-23T18:00:00Z,\nactive\n{b}\u00a0adopted 2026-05-06T17:00:00Z, active"
     )
     assert listed_keys(bio) == {a: None, b: None}
+
+
+@pytest.mark.parametrize(
+    "typo",
+    [
+        "replaced 2026-12-05",  # no time of day
+        "replacd 2026-12-05T10:00:00Z",
+        "replaced 2026-12-05 10:00:00 UTC",
+        "revoked 2026-12-05T10:00:00Z",
+        "repalced 2026-12-05T10:00:00Z",
+    ],
+)
+def test_a_mistyped_line_leaves_the_key_unreadable_not_active(typo: str) -> None:
+    """A mistyped attempt to revoke a key (e.g. a stolen one) must not leave it active."""
+    key = fingerprint(KEY_A)
+    mistyped = f"{key} adopted 2026-11-23T18:00:00Z, {typo}\n"
+    active = f"{key} adopted 2026-11-23T18:00:00Z, active\n"
+    assert listed_keys(mistyped + active) == {key: UNREADABLE}
+    assert listed_keys(active + mistyped) == {key: UNREADABLE}
+    assert listed_keys(mistyped) == {}  # nothing well-formed: not listed, as before
+
+
+def test_any_other_mention_of_a_listed_key_makes_it_unreadable() -> None:
+    a, b = fingerprint(KEY_A), fingerprint(KEY_B)
+    lines = f"{a} adopted 2026-11-23T18:00:00Z, active\n{b} adopted 2026-05-06T17:00:00Z, active\n"
+    assert listed_keys(lines) == {a: None, b: None}
+    other_prefix = f"sha256:{a.removeprefix('SHA256:')} revoked\n"
+    assert listed_keys(lines + other_prefix) == {a: UNREADABLE, b: None}
+    prose = f"My old key {b} is on my laptop."
+    assert listed_keys(lines + prose) == {a: None, b: UNREADABLE}  # fails safe; status shows it
+    assert listed_keys(lines + "My old key was replaced in May.") == {a: None, b: None}
+
+
+def test_a_correct_replaced_line_still_wins_over_active() -> None:
+    key = fingerprint(KEY_A)
+    replaced = f"{key} adopted 2026-11-23T18:00:00Z, replaced 2026-12-05T10:00:00Z\n"
+    active = f"{key} adopted 2026-11-23T18:00:00Z, active\n"
+    assert listed_keys(replaced + active) == {key: "2026-12-05T10:00:00Z"}
+    wrapped = replaced.replace("adopted", "ad\nopted")  # a terminal's wrap: still well-formed
+    assert listed_keys(wrapped + active) == {key: "2026-12-05T10:00:00Z"}
 
 
 def test_fetch_person() -> None:  # the real ORCID API: name and keys in one request

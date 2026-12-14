@@ -169,18 +169,36 @@ _BIO_KEY = re.compile(rf"(SHA256:[A-Za-z0-9+/]{{43}})adopted({_TIME}),(?:active|
 _WHITESPACE = re.compile(r"[\s\ufeff]+")
 
 
+# What ``listed_keys`` gives a key the bio also mentions outside a well-formed key line,
+# e.g. in a mistyped "replaced" line: never active, and its replaced time unknown. A fixed
+# value, never text from the bio.
+UNREADABLE = "unreadable"
+
+
 def listed_keys(bio: str) -> dict[str, str | None]:
     """The keys in a bio's Science Cove key list: fingerprint -> replaced time (None if
-    active). Other text in the bio is ignored, and so is whitespace. A key listed more
-    than once, e.g. when a new list was pasted above an old one, gets its most restrictive
-    entry: replaced beats active, and the earliest replaced time wins, so a replaced key
-    never looks active."""
+    active, ``UNREADABLE`` if unclear). Other text in the bio is ignored, and so is
+    whitespace. A key listed more than once, e.g. when a new list was pasted above an old
+    one, gets its most restrictive entry: replaced beats active, and the earliest replaced
+    time wins, so a replaced key never looks active.
+
+    A key counts as active only if every mention of it is part of a well-formed key line.
+    Any other mention, e.g. "replacd 2026-12-05…" or "revoked", makes it ``UNREADABLE``:
+    a mistyped attempt to revoke a stolen key must not leave it active."""
+    text = _WHITESPACE.sub("", bio)
     keys: dict[str, str | None] = {}
-    for match in _BIO_KEY.finditer(_WHITESPACE.sub("", bio)):
+    lines: list[tuple[int, int]] = []  # where the well-formed key lines are in ``text``
+    for match in _BIO_KEY.finditer(text):
+        lines.append(match.span())
         key, replaced = match.group(1), match.group(3)
         before = keys.get(key, "")  # "": not listed yet; None: listed as active
         if before == "" or (replaced is not None and (before is None or replaced < before)):
             keys[key] = replaced
+    for key in keys:
+        body = key.removeprefix("SHA256:")  # so "sha256:<body> revoked" is caught too
+        for mention in re.finditer(re.escape(body), text):
+            if not any(start <= mention.start() < end for start, end in lines):
+                keys[key] = UNREADABLE
     return keys
 
 

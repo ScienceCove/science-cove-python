@@ -15,6 +15,7 @@ from scicove import sshsig
 from scicove.cove import Cove, InvalidCoveError, parse_cove, timestamped_data
 from scicove.errors import ScienceCoveError
 from scicove.keys import fingerprint
+from scicove.orcid import UNREADABLE
 from scicove.records import InvalidRecordError, Record, parse_record
 from scicove.signing import WORK_NAMESPACE, signature_public_key
 from scicove.timestamps import (
@@ -183,6 +184,12 @@ def _key(orcid: str, public_key: str | None, bio: Bio | None) -> Check:
             return Check("key", Outcome.FAIL, f"Not listed: {bio.problem}.")
         return Check("key", Outcome.FAIL, f"Not listed in the ORCID bio of {who}.")
     replaced = bio.keys[fingerprint(public_key)]
+    if replaced == UNREADABLE:
+        summary = (
+            f"The ORCID bio of {who} also mentions this key outside a well-formed key line, "
+            "so whether and when it was replaced can't be read."
+        )
+        return Check("key", Outcome.UNKNOWN, summary)
     state = f"replaced {replaced}" if replaced else "active"
     return Check("key", Outcome.PASS, f"Listed as {state} in the ORCID bio of {who}.")
 

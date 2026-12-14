@@ -13,7 +13,13 @@ from scicove.cli import app
 from scicove.cove import Cove, make_cove, parse_cove, timestamped_data
 from scicove.errors import ScienceCoveError
 from scicove.keys import fingerprint, generate_key, key_statement
-from scicove.orcid import InvalidOrcidError, OrcidLockedError, Profile, gen_bio_key_text
+from scicove.orcid import (
+    UNREADABLE,
+    InvalidOrcidError,
+    OrcidLockedError,
+    Profile,
+    gen_bio_key_text,
+)
 from scicove.signing import KEY_NAMESPACE, verify
 
 
@@ -406,6 +412,7 @@ OTHER_KEY = fingerprint(
         ("empty", ["| * | {mine} | active | missing |"]),
         ("replaced", ["| * | {mine} | active | replaced 2026-12-01T00:00:00Z |"]),
         ("extra", ["| | {mine} | active | active |", "| * | {other} | missing | active |"]),
+        ("unreadable", ["| * | {mine} | active | unreadable |"]),
     ],
 )
 def test_status_bio_problems(
@@ -417,6 +424,7 @@ def test_status_bio_problems(
         "empty": {},
         "replaced": {mine: "2026-12-01T00:00:00Z"},
         "extra": {mine: None, OTHER_KEY: None},
+        "unreadable": {mine: UNREADABLE},
     }
 
     def listed(orcid: str) -> dict[str, str | None]:  # stands in for the real ORCID bio
@@ -429,6 +437,10 @@ def test_status_bio_problems(
     lines = [" ".join(line.split()) for line in result.output.splitlines()]  # ignore spacing
     table = [line for line in lines if line.startswith("| ") and "SHA256:" in line]
     assert table == [row.format(mine=mine, other=OTHER_KEY) for row in expected_rows]
+    assert ('mistyped "replaced" line' in result.output) == (bio == "unreadable")
+    # The text to paste, as `sci-cove orcid` prints it (indented, which the bio ignores).
+    text = gen_bio_key_text(config.key_history(set_up))
+    assert "\n".join(f"  {line}" for line in text.splitlines()) in result.output
 
 
 def test_status_key_file_moved(set_up: Path) -> None:

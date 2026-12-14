@@ -24,7 +24,7 @@ from scicove import config, timestamps, works
 from scicove.cli import app
 from scicove.cove import Cove, make_cove, parse_cove
 from scicove.keys import Key, fingerprint
-from scicove.orcid import OrcidUnreachableError, Profile, gen_bio_key_text
+from scicove.orcid import UNREADABLE, OrcidUnreachableError, Profile, gen_bio_key_text
 from scicove.records import file_sha256, parse_record
 from scicove.signing import signature_public_key
 from scicove.timestamps import _write  # pyright: ignore[reportPrivateUsage]
@@ -190,6 +190,7 @@ def test_replace_corrects_a_reply(
     [
         ("unlisted", "your ORCID bio doesn't list your key"),
         ("replaced", "was replaced 2026-12-01T00:00:00Z"),
+        ("unreadable", "outside a well-formed key line"),
     ],
 )
 def test_refuses_a_key_verifiers_would_reject(
@@ -199,7 +200,7 @@ def test_refuses_a_key_verifiers_would_reject(
     if change == "unlisted":
         signer.clear()
     else:
-        signer[key] = "2026-12-01T00:00:00Z"
+        signer[key] = "2026-12-01T00:00:00Z" if change == "replaced" else UNREADABLE
     result = sign(paper)
     assert result.exit_code == 1
     assert message in str(result.exception)

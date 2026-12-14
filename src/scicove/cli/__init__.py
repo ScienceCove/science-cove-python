@@ -33,6 +33,7 @@ from scicove.keys import (
     key_statement,
 )
 from scicove.orcid import (
+    UNREADABLE,
     InvalidOrcidError,
     OrcidLockedError,
     OrcidUnreachableError,
@@ -483,10 +484,18 @@ def status() -> None:
             for k in [*on_disk, *(k for k in listed if k not in on_disk)]:
                 disk, orcid = _key_state(on_disk, k), _key_state(listed, k)
                 rows.append(["" if disk == orcid else "*", k, disk, orcid])
-            comparison = [
-                *_table(rows),
-                "Paste the text from `sci-cove orcid` into your ORCID bio and set its",
-                "visibility to Everyone.",
+            comparison = _table(rows)
+            if UNREADABLE in listed.values():
+                comparison += [
+                    "Unreadable: the bio also mentions that key outside a well-formed key line,",
+                    'e.g. in a mistyped "replaced" line.',
+                ]
+            comparison += [
+                "",
+                "To fix it, replace the Science Cove key list in your ORCID bio",
+                "(https://orcid.org/my-orcid) with this, and set its visibility to Everyone:",
+                "",
+                *gen_bio_key_text(history).splitlines(),
             ]
         else:
             bio = "lists your keys correctly"
@@ -533,7 +542,7 @@ def status() -> None:
     typer.echo(f"Fingerprint  {current}")
     typer.echo(f"ORCID bio    {bio}")
     for line in comparison:
-        typer.echo(f"  {line}")
+        typer.echo(f"  {line}" if line else "")
     typer.echo(f"Timestamp    {timestamp}")
     if works_line is not None:
         typer.echo(f"Works        {works_line}")
@@ -587,6 +596,8 @@ def _key_state(keys: dict[str, str | None], key: str) -> str:
     if key not in keys:
         return "missing"
     replaced = keys[key]
+    if replaced == UNREADABLE:
+        return "unreadable"
     return f"replaced {replaced}" if replaced else "active"
 
 
@@ -826,6 +837,12 @@ def _check_bio(orcid: str, public_key: str) -> None:
         raise ScienceCoveError(
             f"your ORCID bio doesn't list your key {key}, so verifiers would reject the "
             "signature. Add it (`sci-cove orcid` prints the text), then sign"
+        )
+    if listed[key] == UNREADABLE:
+        raise ScienceCoveError(
+            f"your ORCID bio also mentions your key {key} outside a well-formed key line (e.g. "
+            "a mistyped \"replaced\" line), so verifiers can't tell whether it's still yours. "
+            "Fix the bio (`sci-cove orcid` prints the list), then sign"
         )
     if listed[key] is not None:
         raise ScienceCoveError(

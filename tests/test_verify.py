@@ -13,6 +13,7 @@ from scicove import sshsig
 from scicove.cove import Cove, make_cove, parse_cove
 from scicove.errors import ScienceCoveError
 from scicove.keys import fingerprint
+from scicove.orcid import UNREADABLE
 from scicove.records import file_sha256
 from scicove.signing import signature_public_key
 from scicove.timestamps import Block, Confirmation
@@ -194,6 +195,24 @@ def test_a_replaced_key(
     report = verify(file_sha256(PAPER), PAPER_COVE, Bio({key_of(PAPER_COVE): replaced}), blocks)
     assert check(report, "timestamp").outcome == outcome
     assert report.result == result
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_a_key_the_bio_is_unclear_about_is_never_valid(
+    recorded_blocks: dict[int, Block], unconfirmed: Callable[[bytes], bytes], confirm: bool
+) -> None:
+    """e.g. a mistyped "replaced" line next to its "active" line: it may have been revoked."""
+    cove = PAPER_COVE if confirm else unconfirmed(PAPER_COVE)
+    _, blocks = confirmed(recorded_blocks)
+    bio = Bio({key_of(PAPER_COVE): UNREADABLE}, "Josiah Carberry")
+    report = verify(file_sha256(PAPER), cove, bio, blocks if confirm else {})
+    key = check(report, "key")
+    assert key.outcome == Outcome.UNKNOWN
+    assert key.summary == (
+        f'The ORCID bio of {ORCID} "Josiah Carberry" also mentions this key outside a'
+        " well-formed key line, so whether and when it was replaced can't be read."
+    )
+    assert report.result == Result.UNKNOWN
 
 
 def test_an_earlier_block_not_fetched(
