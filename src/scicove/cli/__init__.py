@@ -265,7 +265,10 @@ def _choose_key() -> Path | _NewKey:
 
     choices = [f"Create a {kind} ({note})" for kind, note in _NEW_KEYS.values()]
     choices += [f"{path}  {_describe(public_key)}" for path, public_key in files]
-    choices.append("Enter a path")
+    choices.append(
+        "Enter the path to an existing private key."
+        " Science Cove supports ed25519, ed25519-sk, or mldsa44-ed25519 keys."
+    )
     typer.echo("Which key should Science Cove use?")
     for number, choice in enumerate(choices, start=1):
         typer.echo(f"  {number}. {choice}")
