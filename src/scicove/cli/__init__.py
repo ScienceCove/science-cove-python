@@ -319,6 +319,7 @@ def _adopt_key(
     it. If ``replacing`` (the current key), that key's replaced time is recorded first:
     ``since``, or else the new key's adoption. Returns the private key, its fingerprint,
     and whether the key statement could be timestamped."""
+    config.make_private(root)  # before the key folder is made inside it
     adopted = _now()  # now that it's approved
     while replacing is not None and adopted <= replacing.adopted:  # each key in its own second
         time.sleep(0.1)
@@ -462,6 +463,7 @@ def status() -> None:
     history = config.key_history(root)
     if settings is None or not history:
         raise ScienceCoveError("Not set up yet; run `sci-cove init`")
+    config.make_private(root)
     current = fingerprint(history[0].public_key)
     problems = waiting = 0
     comparison: list[str] = []
@@ -687,6 +689,7 @@ def sign_command(
     history = config.key_history(root)
     if settings is None or not history:
         raise ScienceCoveError("Not set up yet; run `sci-cove init`")
+    config.make_private(root)
     orcid, current = settings.orcid, history[0].public_key
     if key_fingerprint(settings.key) != fingerprint(current):
         raise ScienceCoveError(f"{settings.key} isn't your current key; run `sci-cove status`")

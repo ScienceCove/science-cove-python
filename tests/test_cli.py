@@ -1,6 +1,7 @@
 import errno
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -183,6 +184,17 @@ def test_init_without_timestamp_calendars(home: Path) -> None:
     (key,) = config.key_history(root)
     statement_file = config.key_folder(root, key.adopted) / config.KEY_STATEMENT
     assert parse_cove(statement_file.read_bytes()).proof is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows keeps each user's folders private")
+@pytest.mark.parametrize("key", ["--new-key", "--key"])
+def test_init_makes_the_data_folder_private(home: Path, key: str) -> None:
+    """Like ~/.ssh: other users can't see the hashes of what you sign, or your ORCID iD."""
+    args = [key] if key == "--new-key" else ["--key", str(home / "elsewhere" / "k")]
+    if key == "--key":
+        generate_key(home / "elsewhere" / "k", empty_passphrase=True)
+    assert CliRunner().invoke(app, [*INIT, *args, "-y"]).exit_code == 0
+    assert stat.S_IMODE((home / ".sciencecove").stat().st_mode) == 0o700
 
 
 def test_init_all_options_no_questions(home: Path) -> None:
