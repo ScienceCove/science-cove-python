@@ -56,6 +56,14 @@ def test_reads_crlf_as_lf() -> None:
         parse_cove(GOOD.replace(b"\n", b"\r", 1))
 
 
+def test_ignores_a_byte_order_mark() -> None:
+    """As some Windows editors and PowerShell's -Encoding UTF8 save it: it wasn't signed."""
+    bom = b"\xef\xbb\xbf"
+    assert parse_cove(bom + GOOD) == parse_cove(GOOD)
+    assert parse_cove(bom + GOOD.replace(b"\n", b"\r\n")) == parse_cove(GOOD)
+    assert make_cove(parse_cove(bom + GOOD)) == GOOD
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -72,7 +80,7 @@ def test_reads_crlf_as_lf() -> None:
         GOOD + b"more\n",  # text after the proof
         GOOD.replace(b"orcid", "orcíd".encode()),  # not ASCII
         GOOD.replace(b"orcid: ", b"orcid:\t"),
-        b"\xef\xbb\xbf" + GOOD,  # UTF-8 byte order mark
+        b"\xef\xbb\xbf" * 2 + GOOD,  # only one byte order mark is ignored
     ],
 )
 def test_parse_rejects(data: bytes) -> None:

@@ -71,8 +71,9 @@ def make_cove(cove: Cove) -> bytes:
 def parse_cove(data: bytes) -> Cove:
     """Read a .cove file strictly, in exactly the layout ``make_cove`` writes, except that
     Windows line endings (CRLF), e.g. from Git on Windows, are read as LF, as ssh-keygen
-    reads signatures: what was signed and stamped had LF."""
-    data = data.replace(b"\r\n", b"\n")
+    reads signatures: what was signed and stamped had LF. And a UTF-8 byte-order mark at
+    the start, e.g. from saving it in some Windows editors, is ignored: it wasn't signed."""
+    data = data.removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")
     if b"\r" in data:
         raise InvalidCoveError("file has a carriage return (CR) that isn't part of a line ending")
     match = _COVE.fullmatch(data)
