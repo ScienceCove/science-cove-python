@@ -1,5 +1,6 @@
 import errno
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -233,8 +234,9 @@ def test_help_names_each_flag_once(command: str) -> None:
     """A flag declared without its name gets an extra --no-... form from Typer."""
     result = CliRunner().invoke(app, [command, "--help"], env={"COLUMNS": "100"})
     assert result.exit_code == 0
-    assert "--no-passphrase" in result.output
-    assert "--no-no-" not in result.output
+    shown = re.sub(r"\x1b\[[0-9;]*m", "", result.output)  # colored where a CI forces it
+    assert "--no-passphrase" in shown
+    assert "--no-no-" not in shown
 
 
 def test_init_one_key_option_only(home: Path) -> None:

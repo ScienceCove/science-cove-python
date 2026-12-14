@@ -1,6 +1,9 @@
 """The ``sci-cove`` command line. The only module allowed to print or exit."""
 
-import contextlib
+# First, before anything that may connect is imported: see that module.
+from scicove.cli import _system_certificates  # noqa: F401  # pyright: ignore[reportUnusedImport]
+
+# isort: split
 import io
 import json
 import os
@@ -19,7 +22,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
-import truststore
 import typer
 
 from scicove import __version__, config, sshsig, works
@@ -1332,19 +1334,7 @@ def _heading(title: str) -> None:
     typer.echo(f"\n{title}\n{'-' * len(title)}")  # plain ASCII: works in any terminal
 
 
-def _trust_system_certificates() -> None:
-    """Check every HTTPS connection (calendars, ORCID, block explorers) against the
-    operating system's trust store, as pip does, as well as certifi's where a library adds
-    it (httpx). Python from python.org on macOS has no certificates of its own until its
-    "Install Certificates" step, so the calendars were never reached there; and a company
-    that inspects TLS adds its root certificate to the system store, not to certifi.
-    For the command only: truststore says a library mustn't change ``ssl`` for others."""
-    with contextlib.suppress(Exception):  # e.g. an unsupported system: Python's own still work
-        truststore.inject_into_ssl()
-
-
 def main() -> None:
-    _trust_system_certificates()
     # Output redirected on Windows (a script, a CI log) is in the system's code page, where
     # e.g. a Chinese file name can't be written: escape it, as Python does on stderr,
     # rather than crash after signing and exit 1, "not signed".
