@@ -160,18 +160,23 @@ def _error_code(response: httpx.Response) -> Any:
 
 
 _TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"  # nothing else is accepted
-_BIO_KEY = re.compile(
-    rf"(SHA256:[A-Za-z0-9+/]{{43}}) adopted ({_TIME}), (?:active|replaced ({_TIME}))"
-)
+# A key line with all whitespace removed, as copying can change spaces anywhere in it: a
+# no-break space from a word processor, or a line break where a terminal wrapped it, even
+# inside the fingerprint or a time.
+_BIO_KEY = re.compile(rf"(SHA256:[A-Za-z0-9+/]{{43}})adopted({_TIME}),(?:active|replaced({_TIME}))")
+# Python's \s plus the byte-order mark, which JavaScript's \s includes: the website's
+# verifier removes exactly the same characters, so the two always agree.
+_WHITESPACE = re.compile(r"[\s\ufeff]+")
 
 
 def listed_keys(bio: str) -> dict[str, str | None]:
     """The keys in a bio's Science Cove key list: fingerprint -> replaced time (None if
-    active). Other text in the bio is ignored. A key listed more than once, e.g. when a
-    new list was pasted above an old one, gets its most restrictive entry: replaced beats
-    active, and the earliest replaced time wins, so a replaced key never looks active."""
+    active). Other text in the bio is ignored, and so is whitespace. A key listed more
+    than once, e.g. when a new list was pasted above an old one, gets its most restrictive
+    entry: replaced beats active, and the earliest replaced time wins, so a replaced key
+    never looks active."""
     keys: dict[str, str | None] = {}
-    for match in _BIO_KEY.finditer(bio):
+    for match in _BIO_KEY.finditer(_WHITESPACE.sub("", bio)):
         key, replaced = match.group(1), match.group(3)
         before = keys.get(key, "")  # "": not listed yet; None: listed as active
         if before == "" or (replaced is not None and (before is None or replaced < before)):

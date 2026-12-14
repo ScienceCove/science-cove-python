@@ -156,6 +156,63 @@ def test_listed_keys_only_accepts_times() -> None:
     assert listed_keys(f"{key} adopted soon, active") == {}
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "{k} adopted {t}, {s}",  # as printed
+        "{k}\u00a0adopted {t},\u00a0{s}",  # no-break spaces, e.g. via a word processor
+        "{k}  adopted {t},   {s}",  # extra spaces
+        "{k}\tadopted {t}, {s}",
+        "{k}\nadopted {t},\n{s}",  # a terminal's line wrap copied as a line break
+        "{k}\r\nadopted {t}, {s}",
+        "{k} adopted {t},{s}",  # the space after the comma lost at a wrap
+        "{k}\u3000adopted {t}, {s}",  # ideographic space
+        "{k}\ufeffadopted {t},\x85{s}",  # whitespace to only one of JavaScript and Python
+    ],
+)
+@pytest.mark.parametrize("state", ["active", "replaced 2026-12-01T00:00:00Z"])
+def test_listed_keys_survives_copying(line: str, state: str) -> None:
+    """Copying the key line can change how it's spaced without changing what it says."""
+    key = fingerprint(KEY_A)
+    bio = "Science Cove keys (newest first):\n" + line.format(
+        k=key, t="2026-11-23T18:00:00Z", s=state
+    )
+    assert listed_keys(bio) == {
+        key: state.removeprefix("replaced ") if "replaced" in state else None
+    }
+
+
+def test_listed_keys_survives_a_line_break_anywhere() -> None:
+    """A terminal can wrap the line at any column, e.g. inside the fingerprint or a time."""
+    key = fingerprint(KEY_A)
+    line = f"{key} adopted 2026-11-23T18:00:00Z, replaced 2026-12-01T00:00:00Z"
+    for at in range(1, len(line)):
+        assert listed_keys(f"{line[:at]}\n{line[at:]}") == {key: "2026-12-01T00:00:00Z"}
+
+
+def test_listed_keys_still_needs_the_exact_line() -> None:
+    """Only whitespace is ignored: every other character must be exact."""
+    key = fingerprint(KEY_A)
+    for bio in (
+        f"{key} adopted 2026-11-23T18:00:00Z active",  # no comma
+        f"{key.lower()} adopted 2026-11-23T18:00:00Z, active",
+        f"{key} adopted 2026-11-23T18:00:00Z, Active",
+        f"{key} adopted 2026-11-23-18:00:00Z, active",
+        f"{key}\u200badopted 2026-11-23T18:00:00Z, active",  # not a space: zero-width
+    ):
+        assert listed_keys(bio) == {}, bio
+
+
+def test_listed_keys_keeps_lines_apart() -> None:
+    """A line break inside one key line can't merge it with the next: each starts with its
+    fingerprint."""
+    a, b = fingerprint(KEY_A), fingerprint(KEY_B)
+    bio = (
+        f"{a} adopted 2026-11-23T18:00:00Z,\nactive\n{b}\u00a0adopted 2026-05-06T17:00:00Z, active"
+    )
+    assert listed_keys(bio) == {a: None, b: None}
+
+
 def test_fetch_person() -> None:  # the real ORCID API: name and keys in one request
     assert fetch_person(CARBERRY) == ("Josiah Carberry", {})
     assert fetch_person("0000-0002-6814-660X")[1] == {}  # a record with no biography
