@@ -47,9 +47,13 @@ def test_timestamped_data_is_the_file_before_its_proof() -> None:
     assert hashlib.sha256(unstamped).hexdigest() == expected
 
 
-def test_rejects_crlf() -> None:
-    with pytest.raises(InvalidCoveError, match="CRLF"):
-        parse_cove(GOOD.replace(b"\n", b"\r\n"))
+def test_reads_crlf_as_lf() -> None:
+    """As Git on Windows checks it out: read as the LF bytes that were signed and stamped,
+    and written back with LF. A lone CR isn't a line ending, so it's still refused."""
+    assert parse_cove(GOOD.replace(b"\n", b"\r\n")) == parse_cove(GOOD)
+    assert make_cove(parse_cove(GOOD.replace(b"\n", b"\r\n"))) == GOOD
+    with pytest.raises(InvalidCoveError, match="carriage return"):
+        parse_cove(GOOD.replace(b"\n", b"\r", 1))
 
 
 @pytest.mark.parametrize(

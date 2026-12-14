@@ -485,6 +485,18 @@ def test_sign_with_the_real_calendars(  # the real calendars
     assert timestamps.pending_calendars(proof)
 
 
+def test_a_copy_with_windows_line_endings_is_the_same_signature(
+    signer: dict[str, str | None], paper: Path
+) -> None:
+    """e.g. the work is in a Git repository checked out on Windows: not "another" signature."""
+    assert sign(paper).exit_code == 0
+    beside = paper.parent / f"paper.pdf.{ORCID}.cove"
+    beside.write_bytes(beside.read_bytes().replace(b"\n", b"\r\n"))
+    result = sign(paper)
+    assert result.exit_code == 0, result.output
+    assert "Already signed" in result.output
+
+
 def test_a_signature_that_does_not_verify_is_signed_again(
     signer: dict[str, str | None], paper: Path, tmp_path: Path
 ) -> None:

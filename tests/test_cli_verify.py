@@ -66,6 +66,18 @@ def test_valid(folder: Path) -> None:
     )
 
 
+def test_a_copy_with_windows_line_endings_is_still_valid(folder: Path) -> None:
+    """As Git on Windows checks it out."""
+    cove = folder / PAPER_COVE
+    cove.write_bytes(cove.read_bytes().replace(b"\n", b"\r\n"))
+    result = run(folder / "paper.txt")
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("VALID")
+    renamed = folder / "copy.cove"  # matched to its work by content, not name
+    cove.rename(renamed)
+    assert run(folder / "paper.txt", renamed).exit_code == 0
+
+
 def test_verbose(folder: Path) -> None:
     result = run("-v", folder / PAPER_COVE)
     assert result.exit_code == 0, result.output
