@@ -391,14 +391,12 @@ def test_output_a_redirect_cant_encode_is_escaped(tmp_path: Path) -> None:
     out = subprocess.run(
         [sys.executable, "-m", "scicove", "list", "M\u00fcller\u2013\u6570\u636e"],
         capture_output=True,
+        encoding="cp1252",  # and reads Windows' \r\n line endings as \n
         env=env,
     )
     assert out.returncode == 0, out.stderr
     # What cp1252 has is written as it is; the rest is escaped, not a crash.
-    assert (
-        out.stdout.decode("cp1252")
-        == "No signed works matching 'M\u00fcller\u2013\\u6570\\u636e'.\n"
-    )
+    assert out.stdout == "No signed works matching 'M\u00fcller\u2013\\u6570\\u636e'.\n"
 
 
 def test_file_errors_are_one_line(
