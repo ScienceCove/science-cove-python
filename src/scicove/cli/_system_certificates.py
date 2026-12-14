@@ -4,7 +4,7 @@ them (httpx). Python from python.org on macOS has no certificates of its own unt
 "Install Certificates" step, so the calendars were never reached there; and a company that
 inspects TLS adds its root certificate to the system store, not to certifi.
 
-Imported first by the command, before anything that connects: from Python 3.15, urllib
+Imported first by the command, before anything that connects: from Python 3.12, urllib
 fixes its certificates when a connection handler is made, and opentimestamps makes its
 calendar client's when imported. For the command only: truststore says a library mustn't
 change ``ssl`` for the program using it, and scicove's library modules never import this.
