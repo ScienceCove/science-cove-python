@@ -152,8 +152,21 @@ def load(root: Path) -> Config | None:
 
 def save(root: Path, config: Config) -> None:
     text = tomli_w.dumps({"orcid": config.orcid, "key": str(config.key)})
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_data_dir(root)
     write_atomic(config_path(root), text.encode())
+
+
+def make_data_dir(root: Path) -> None:
+    """Make the data folder ``root`` if needed, readable only by its owner, as ssh-keygen
+    makes ~/.ssh: it lists the SHA-256 of everything you've signed, published or not."""
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
+def readable_by_others(root: Path) -> bool:
+    """Whether other users may read the data folder ``root``, e.g. one an earlier version
+    made. `status` warns, as gpg does about ~/.gnupg, but doesn't change it: that may be
+    on purpose. Never on Windows, where each user's folder is private."""
+    return os.name == "posix" and root.is_dir() and bool(root.stat().st_mode & 0o077)
 
 
 def write_atomic(path: Path, data: bytes) -> None:

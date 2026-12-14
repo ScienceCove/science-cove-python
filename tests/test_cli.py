@@ -454,6 +454,19 @@ def set_up(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home / ".sciencecove"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows keeps each user's folders private")
+def test_status_warns_if_others_can_read_the_data_folder(set_up: Path) -> None:
+    """e.g. made by an earlier version. Like gpg, it warns but changes nothing: a shared
+    folder may be on purpose."""
+    assert "Warning: other users" not in CliRunner().invoke(app, ["status"]).stderr
+    set_up.chmod(0o755)
+    result = CliRunner().invoke(app, ["status"])
+    assert f"Warning: other users can read {set_up}; to stop them, run `chmod 700 {set_up}`" in (
+        result.stderr
+    )
+    assert stat.S_IMODE(set_up.stat().st_mode) == 0o755
+
+
 def test_status_pending_timestamp(set_up: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(timestamps, "CALENDARS", REAL_CALENDARS)
     result = CliRunner().invoke(app, ["status"])

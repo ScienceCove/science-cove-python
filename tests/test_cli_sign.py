@@ -7,9 +7,7 @@ calendars are replaced by stand-ins (one test uses the real calendars)."""
 
 import hashlib
 import json
-import os
 import shutil
-import stat
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -115,25 +113,6 @@ def test_sign(signer: dict[str, str | None], paper: Path, tmp_path: Path) -> Non
     report = verify(sha256, beside.read_bytes(), Bio(signer, "Josiah Carberry"), {})
     outcomes = [c.outcome for c in report.checks]
     assert outcomes == [Outcome.PASS, Outcome.PASS, Outcome.PASS, Outcome.PENDING]
-
-
-@pytest.mark.skipif(os.name != "posix", reason="Windows keeps each user's folders private")
-def test_a_data_folder_others_can_read_is_made_private(
-    signer: dict[str, str | None], paper: Path, tmp_path: Path
-) -> None:
-    """e.g. made by an earlier version, which left it readable by everyone."""
-    root = tmp_path / ".sciencecove"
-    root.chmod(0o755)
-    assert sign(paper).exit_code == 0
-    assert stat.S_IMODE(root.stat().st_mode) == 0o700
-    beside = paper.parent / f"paper.pdf.{ORCID}.cove"  # for sharing: left as usual
-    assert stat.S_IMODE(beside.stat().st_mode) == 0o666 & ~current_umask()
-
-
-def current_umask() -> int:
-    mask = os.umask(0)
-    os.umask(mask)
-    return mask
 
 
 def test_signing_again_keeps_the_first_timestamp(
