@@ -8,6 +8,7 @@ calendars are replaced by stand-ins (one test uses the real calendars)."""
 import hashlib
 import json
 import shutil
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -22,8 +23,8 @@ import scicove.cli
 from scicove import config, timestamps, works
 from scicove.cli import app
 from scicove.cove import Cove, make_cove, parse_cove
-from scicove.keys import fingerprint
-from scicove.orcid import OrcidUnreachableError, Profile
+from scicove.keys import Key, fingerprint
+from scicove.orcid import OrcidUnreachableError, Profile, gen_bio_key_text
 from scicove.records import file_sha256, parse_record
 from scicove.signing import signature_public_key
 from scicove.timestamps import _write  # pyright: ignore[reportPrivateUsage]
@@ -661,3 +662,185 @@ def test_signing_asks_the_calendars_only_to_stamp(
     assert sign(paper).exit_code == 0  # a new work
     assert sign(paper).exit_code == 0  # already signed, still pending
     assert asked == []
+
+
+# --- replace-key --------------------------------------------------------------------------
+
+
+def replace_key(*args: str):  # -> click.testing.Result
+    return CliRunner().invoke(app, ["replace-key", "--new-key", "--no-passphrase", *args])
+
+
+def keys(tmp_path: Path) -> tuple[Key, ...]:
+    return config.key_history(tmp_path / ".sciencecove")
+
+
+def paste_bio(signer: dict[str, str | None], tmp_path: Path) -> None:
+    """Update the stand-in ORCID bio as `sci-cove orcid` says."""
+    signer.clear()
+    signer.update({fingerprint(k.public_key): k.replaced for k in keys(tmp_path)})
+
+
+def signed_with(path: Path) -> str:
+    return fingerprint(signature_public_key(parse_cove(path.read_bytes()).signature))
+
+
+def test_replace_key(signer: dict[str, str | None], paper: Path, tmp_path: Path) -> None:
+    (old,) = keys(tmp_path)
+    assert sign(paper).exit_code == 0  # pending, and signed just now: too late to count
+    result = replace_key("--yes")
+    assert result.exit_code == 0, result.output
+    new, replaced = keys(tmp_path)
+    assert replaced == replace(old, replaced=new.adopted)
+    root = tmp_path / ".sciencecove"
+    assert config.load(root) == config.Config(ORCID, config.key_folder(root, new.adopted) / "key")
+    assert not (config.key_folder(root, old.adopted) / config.REPLACED).exists()  # derived
+    assert gen_bio_key_text([new, replaced]) in result.output
+    assert "Keep every key's line" in result.output
+    assert "may not count once it's replaced" in result.output  # the warning
+    command = f"  sci-cove sign {scicove.cli._for_shell(str(paper.absolute()))}"  # pyright: ignore[reportPrivateUsage]
+    assert command in result.output
+    assert "Timestamp    pending" in result.output
+
+    # Until the bio lists the new key, sign refuses; then it signs the work again.
+    assert "doesn't list your key" in str(sign(paper).exception)
+    paste_bio(signer, tmp_path)
+    again = sign(paper)
+    assert again.exit_code == 0, again.output
+    assert again.output.startswith("Signed ")
+    assert signed_with(paper.parent / f"paper.pdf.{ORCID}.cove") == fingerprint(new.public_key)
+    assert "Already signed" in sign(paper).output
+
+
+def test_replace_key_since(signer: dict[str, str | None], tmp_path: Path) -> None:
+    result = replace_key("--since", "2026-12-01", "-y")
+    assert result.exit_code == 0, result.output
+    assert "replaced 2026-12-01T00:00:00Z" in result.output
+    _, old = keys(tmp_path)
+    assert old.replaced == "2026-12-01T00:00:00Z"
+    folder = config.key_folder(tmp_path / ".sciencecove", old.adopted)
+    assert (folder / config.REPLACED).read_text() == "2026-12-01T00:00:00Z\n"
+
+
+@pytest.mark.parametrize(
+    ("since", "replaced"),
+    [
+        ("2026-12-01T09:30:00Z", "2026-12-01T09:30:00Z"),
+        ("2026-12-01T10:30:00+01:00", "2026-12-01T09:30:00Z"),
+        ("2026-12-01T09:30:00.900Z", "2026-12-01T09:30:00Z"),  # earlier, not later
+    ],
+)
+def test_replace_key_since_times(
+    signer: dict[str, str | None], tmp_path: Path, since: str, replaced: str
+) -> None:
+    assert replace_key("--since", since, "-y").exit_code == 0
+    assert keys(tmp_path)[1].replaced == replaced
+
+
+@pytest.mark.parametrize(
+    ("since", "message"),
+    [
+        ("2026-12-01T09:30:00", "isn't a date or a UTC time"),  # which time zone?
+        ("last week", "isn't a date or a UTC time"),
+        ("2999-01-01", "is in the future"),
+    ],
+)
+def test_replace_key_refuses_a_bad_since(
+    signer: dict[str, str | None], tmp_path: Path, since: str, message: str
+) -> None:
+    result = replace_key("--since", since, "-y")
+    assert message in str(result.exception)
+    assert len(keys(tmp_path)) == 1
+
+
+def test_replace_key_refuses_a_key_used_before(
+    signer: dict[str, str | None], tmp_path: Path
+) -> None:
+    (old,) = keys(tmp_path)
+    current = config.key_folder(tmp_path / ".sciencecove", old.adopted) / "key"
+    result = CliRunner().invoke(app, ["replace-key", "--key", str(current), "-y"])
+    assert "a key you've used before" in str(result.exception)
+    assert len(keys(tmp_path)) == 1
+
+
+def test_replace_key_before_init(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COVE_DATA_DIR", str(tmp_path / ".sciencecove"))
+    assert "run `sci-cove init`" in str(replace_key("-y").exception)
+
+
+def test_replace_key_asks_first(signer: dict[str, str | None], paper: Path, tmp_path: Path) -> None:
+    assert sign(paper).exit_code == 0
+    result = CliRunner().invoke(app, ["replace-key", "--new-key", "--no-passphrase"], input="\n")
+    assert result.exit_code == 1  # the default is no, as a work may not count
+    assert "Replace your key? [y/N]" in result.output
+    assert len(keys(tmp_path)) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shells")
+def test_paths_to_sign_again_paste_into_a_shell(tmp_path: Path) -> None:
+    home = Path.home()
+    assert scicove.cli._for_shell(str(home / "my papers" / "a.pdf")) == str(  # pyright: ignore[reportPrivateUsage]
+        Path("~", "'my papers") / "a.pdf'"
+    )
+    assert scicove.cli._for_shell(str(tmp_path / "a.pdf")) == str(tmp_path / "a.pdf")  # pyright: ignore[reportPrivateUsage]
+
+
+def test_init_points_to_replace_key(signer: dict[str, str | None]) -> None:
+    result = CliRunner().invoke(app, ["init", "--new-key", "--no-passphrase", "-y"])
+    assert "run `sci-cove replace-key`" in str(result.exception)
+
+
+def test_a_pending_signature_from_well_before_the_replacement_is_kept(
+    signer: dict[str, str | None], paper: Path, tmp_path: Path
+) -> None:
+    """Its block may well be in time: signing again would lose that date."""
+    assert sign(paper).exit_code == 0
+    folder = store(tmp_path) / file_sha256(paper)
+    work = works.read_work(folder)
+    assert work is not None
+    works.write_work(replace(work, signed="2026-12-01T08:00:00Z"))  # days ago
+    result = replace_key("-y")
+    assert result.exit_code == 0, result.output
+    assert "may not count once it's replaced" in result.output  # pending: warned about
+    assert "sign these works again" not in result.output  # but not known to be too late
+    assert "`sci-cove status` finalizes the other timestamps" in result.output
+    paste_bio(signer, tmp_path)
+    assert "Already signed on 2026-12-01" in sign(paper).output
+
+
+def test_a_never_stamped_signature_by_a_replaced_key_is_signed_again(
+    signer: dict[str, str | None], paper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However long ago it was signed, a timestamp now would date it too late."""
+    monkeypatch.setattr(config, "stamp", timestamps.stamp)  # no calendars: not stamped
+    assert sign(paper).exit_code == 2
+    folder = store(tmp_path) / file_sha256(paper)
+    work = works.read_work(folder)
+    assert work is not None
+    works.write_work(replace(work, signed="2026-12-01T08:00:00Z"))
+    assert replace_key("-y").exit_code == 0
+    paste_bio(signer, tmp_path)
+    assert sign(paper).output.startswith("Signed ")
+
+
+def test_status_and_list_name_works_to_sign_again(
+    signer: dict[str, str | None], paper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert sign(paper).exit_code == 0
+    assert replace_key("-y").exit_code == 0
+    paste_bio(signer, tmp_path)
+
+    def listed(orcid: str) -> dict[str, str | None]:
+        return signer
+
+    monkeypatch.setattr(scicove.cli, "fetch_listed_keys", listed)
+    status = CliRunner().invoke(app, ["status"])
+    assert status.exit_code == 1, status.output
+    assert "ORCID bio    lists your keys correctly" in status.output
+    shown = Path("~", "papers", "back-to-bits", "paper.pdf")
+    assert f"PROBLEM: {shown} was signed with a replaced key, too late to count" in status.output
+    listing = CliRunner().invoke(app, ["list"]).output
+    assert "signed with a replaced key, too late to count: sign it again" in listing
+
+    assert sign(paper).exit_code == 0  # signed again: nothing left to fix
+    assert "replaced key" not in CliRunner().invoke(app, ["status"]).output

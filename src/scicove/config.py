@@ -5,6 +5,8 @@
   keys/<adopted>/           one folder per key, e.g. keys/20261123T195801Z/
     key, key.pub            key or security-key handle (only if made here); public key
     key-statement.cove      statement linking the key to the ORCID iD, signed and timestamped
+    replaced                when it stopped counting, if before the next key was adopted
+                            (`sci-cove replace-key --since`)
 """
 
 import contextlib
@@ -22,6 +24,7 @@ from scicove.keys import Key, read_public_key
 from scicove.timestamps import TimestampError, bitcoin_blocks, hash_matches, stamp, upgrade
 
 KEY_STATEMENT = "key-statement.cove"
+REPLACED = "replaced"
 _FOLDER_TIME = "%Y%m%dT%H%M%SZ"
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -48,14 +51,46 @@ def key_folder(root: Path, adopted: str) -> Path:
 
 
 def key_history(root: Path) -> tuple[Key, ...]:
-    """Every key with a signed key statement, newest first. Other folders are ignored."""
+    """Every key with a signed key statement, newest first. Other folders are ignored.
+
+    A key was replaced when the next one was adopted, or earlier if its folder says so
+    (``set_replaced``). The newest key is never replaced, whatever its folder says: a
+    ``replaced`` file is written just before the next key's statement, so a replacement
+    that didn't finish leaves the key current."""
     keys: list[Key] = []
+    newer: str | None = None  # when the next newer key was adopted
     for folder, adopted in _key_folders(root):
         try:
-            keys.append(Key(read_public_key(folder / "key.pub"), adopted))
+            public_key = read_public_key(folder / "key.pub")
         except (OSError, ValueError) as e:
             raise ScienceCoveError(f"{folder} is damaged ({e}); restore key.pub") from e
+        replaced = None if newer is None else min(newer, _stored_replaced(folder) or newer)
+        keys.append(Key(public_key, adopted, replaced))
+        newer = adopted
     return tuple(keys)
+
+
+def set_replaced(folder: Path, replaced: str | None) -> None:
+    """Record that the key in ``folder`` stopped counting at ``replaced`` (UTC, e.g.
+    2026-12-10T09:00:00Z), earlier than the next key's adoption; None removes the record."""
+    path = folder / REPLACED
+    if replaced is None:
+        path.unlink(missing_ok=True)
+    else:
+        datetime.strptime(replaced, _TIME)  # raises ValueError if it isn't a time
+        write_atomic(path, f"{replaced}\n".encode())
+
+
+def _stored_replaced(folder: Path) -> str | None:
+    path = folder / REPLACED
+    try:
+        text = path.read_text(encoding="ascii").strip()
+        datetime.strptime(text, _TIME)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise ScienceCoveError(f"{path} is damaged ({e}); fix or delete it") from e
+    return text
 
 
 def update_proofs(root: Path) -> dict[Path, list[int] | None]:

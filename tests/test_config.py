@@ -15,6 +15,7 @@ VECTORS = Path(__file__).parent / "vectors"
 CONFIRMED = parse_cove((VECTOR_FOLDER / config.KEY_STATEMENT).read_bytes())
 UNSTAMPED = Cove(CONFIRMED.statement, CONFIRMED.signature)
 PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+OLDER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC"
 
 
 def test_round_trip(tmp_path: Path) -> None:
@@ -58,24 +59,64 @@ def test_data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert config.data_dir() == tmp_path / ".sciencecove"
 
 
-def test_key_history(tmp_path: Path) -> None:
-    def add(adopted: str, signed: bool) -> None:
-        folder = config.key_folder(tmp_path, adopted)
-        folder.mkdir(parents=True)
-        (folder / "key.pub").write_text(PUBLIC_KEY + " comment\n")
-        if signed:
-            (folder / config.KEY_STATEMENT).write_text("statement")
+def add_key(root: Path, adopted: str, public_key: str, signed: bool = True) -> Path:
+    folder = config.key_folder(root, adopted)
+    folder.mkdir(parents=True)
+    (folder / "key.pub").write_text(public_key + " comment\n")
+    if signed:
+        (folder / config.KEY_STATEMENT).write_text("statement")
+    return folder
 
-    add("2026-05-06T17:00:00Z", signed=True)
-    add("2026-11-23T19:58:01Z", signed=True)
-    add("2026-12-01T00:00:00Z", signed=False)  # init failed part-way: not a key
+
+def test_key_history(tmp_path: Path) -> None:
+    """A key was replaced when the next one was adopted."""
+    add_key(tmp_path, "2026-05-06T17:00:00Z", OLDER_KEY)
+    add_key(tmp_path, "2026-11-23T19:58:01Z", PUBLIC_KEY)
+    add_key(tmp_path, "2026-12-01T00:00:00Z", OLDER_KEY, signed=False)  # init failed: not a key
     (tmp_path / "keys" / "backup").mkdir()  # not a folder Science Cove made: ignored
     (tmp_path / "keys" / "backup" / config.KEY_STATEMENT).write_text("statement")
     assert config.key_folder(tmp_path, "2026-11-23T19:58:01Z").name == "20261123T195801Z"
     assert config.key_history(tmp_path) == (
         Key(PUBLIC_KEY, "2026-11-23T19:58:01Z"),
-        Key(PUBLIC_KEY, "2026-05-06T17:00:00Z"),
+        Key(OLDER_KEY, "2026-05-06T17:00:00Z", "2026-11-23T19:58:01Z"),
     )
+
+
+def test_a_key_can_be_replaced_earlier(tmp_path: Path) -> None:
+    """e.g. it was stolen before it was replaced: the earlier time is kept."""
+    old = add_key(tmp_path, "2026-05-06T17:00:00Z", OLDER_KEY)
+    config.set_replaced(old, "2026-11-20T09:00:00Z")
+    add_key(tmp_path, "2026-11-23T19:58:01Z", PUBLIC_KEY)
+    assert config.key_history(tmp_path)[1].replaced == "2026-11-20T09:00:00Z"
+    config.set_replaced(old, None)
+    assert config.key_history(tmp_path)[1].replaced == "2026-11-23T19:58:01Z"
+
+
+def test_the_newest_key_is_never_replaced(tmp_path: Path) -> None:
+    """A replacement that stopped before the new key's statement was written leaves the
+    current key current."""
+    config.set_replaced(
+        add_key(tmp_path, "2026-05-06T17:00:00Z", PUBLIC_KEY), "2026-11-20T09:00:00Z"
+    )
+    assert config.key_history(tmp_path) == (Key(PUBLIC_KEY, "2026-05-06T17:00:00Z"),)
+
+
+def test_a_replaced_time_never_comes_after_the_next_key(tmp_path: Path) -> None:
+    old = add_key(tmp_path, "2026-05-06T17:00:00Z", OLDER_KEY)
+    (old / config.REPLACED).write_text("2026-12-25T00:00:00Z\n")  # e.g. edited by hand
+    add_key(tmp_path, "2026-11-23T19:58:01Z", PUBLIC_KEY)
+    assert config.key_history(tmp_path)[1].replaced == "2026-11-23T19:58:01Z"
+
+
+@pytest.mark.parametrize("text", ["soon\n", "2026-11-20\n", "", "2026-11-20T09:00:00Z\u00e9"])
+def test_a_damaged_replaced_time(tmp_path: Path, text: str) -> None:
+    old = add_key(tmp_path, "2026-05-06T17:00:00Z", OLDER_KEY)
+    (old / config.REPLACED).write_text(text, encoding="utf-8")
+    add_key(tmp_path, "2026-11-23T19:58:01Z", PUBLIC_KEY)
+    with pytest.raises(ScienceCoveError, match="replaced is damaged"):
+        config.key_history(tmp_path)
+    with pytest.raises(ValueError, match=r"does not match format|unconverted data"):
+        config.set_replaced(old, text.strip())
 
 
 def test_key_history_damaged_key_folder(tmp_path: Path) -> None:

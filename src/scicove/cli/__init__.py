@@ -3,14 +3,16 @@
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import time
 import traceback
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -89,81 +91,229 @@ class _NewKey:
     key_type: NewKeyType
 
 
+# The options init and replace-key share, for choosing the key to adopt.
+_KeyFile = Annotated[
+    Path | None,
+    typer.Option(
+        exists=True,
+        dir_okay=False,
+        help="Use this private key or security-key handle instead of choosing.",
+    ),
+]
+_NewKeyFlag = Annotated[
+    bool, typer.Option("--new-key", help="Create a new key instead of choosing.")
+]
+_NewSecurityKeyFlag = Annotated[
+    bool,
+    typer.Option(
+        "--new-security-key",
+        help="Create a new key on a security key (e.g. YubiKey) instead of choosing.",
+    ),
+]
+_NewPostQuantumKeyFlag = Annotated[
+    bool,
+    typer.Option(
+        "--new-post-quantum-key",
+        help="Create a new post-quantum key (ML-DSA-44 with Ed25519; OpenSSH 10.6+).",
+    ),
+]
+_NoPassphrase = Annotated[
+    bool, typer.Option(help="Don't protect a new key with a passphrase (not recommended).")
+]
+_Yes = Annotated[bool, typer.Option("--yes", "-y", help="Approve the summary without asking.")]
+
+
 @app.command()
 def init(
     orcid: Annotated[
         str | None, typer.Option(help="e.g. 0000-0002-1825-0097; asked for if not given.")
     ] = None,
-    key: Annotated[
-        Path | None,
-        typer.Option(
-            exists=True,
-            dir_okay=False,
-            help="Use this private key or security-key handle instead of choosing.",
-        ),
-    ] = None,
-    new_key: Annotated[
-        bool, typer.Option("--new-key", help="Create a new key instead of choosing.")
-    ] = False,
-    new_security_key: Annotated[
-        bool,
-        typer.Option(
-            "--new-security-key",
-            help="Create a new key on a security key (e.g. YubiKey) instead of choosing.",
-        ),
-    ] = False,
-    new_post_quantum_key: Annotated[
-        bool,
-        typer.Option(
-            "--new-post-quantum-key",
-            help="Create a new post-quantum key (ML-DSA-44 with Ed25519; OpenSSH 10.6+).",
-        ),
-    ] = False,
-    no_passphrase: Annotated[
-        bool, typer.Option(help="Don't protect a new key with a passphrase (not recommended).")
-    ] = False,
-    yes: Annotated[
-        bool, typer.Option("--yes", "-y", help="Approve the summary without asking.")
-    ] = False,
+    key: _KeyFile = None,
+    new_key: _NewKeyFlag = False,
+    new_security_key: _NewSecurityKeyFlag = False,
+    new_post_quantum_key: _NewPostQuantumKeyFlag = False,
+    no_passphrase: _NoPassphrase = False,
+    yes: _Yes = False,
 ) -> None:
     """Choose or make your signing key and link the public key to your ORCID iD."""
     root = config.data_dir()
     if config.load(root) is not None:
-        raise ScienceCoveError(f"already set up ({config.config_path(root)})")
+        raise ScienceCoveError(
+            f"already set up ({config.config_path(root)}); to use another key, run "
+            "`sci-cove replace-key`"
+        )
     if config.key_history(root):  # e.g. config.toml deleted to start over
         raise ScienceCoveError(f"found keys in {root / 'keys'}; move that folder to start over")
-    if (key is not None) + new_key + new_security_key + new_post_quantum_key > 1:
-        raise ScienceCoveError(
-            "choose only one of --key, --new-key, --new-security-key and --new-post-quantum-key"
-        )
+    option = _key_option(key, new_key, new_security_key, new_post_quantum_key)
     if orcid is None:
         orcid_id, profile = _ask_orcid(yes)
     else:
         orcid_id = parse_orcid(orcid)
         profile = _lookup(orcid_id)
-    if key is not None:
-        choice: Path | _NewKey = key
-    elif new_security_key:
-        choice = _NewKey("ed25519-sk")
-    elif new_post_quantum_key:
-        choice = _NewKey("mldsa44-ed25519")
-    elif new_key:
-        choice = _NewKey("ed25519")
-    else:
-        choice = _choose_key()
+    choice = option if option is not None else _choose_key()
 
     # Nothing is created or saved until the user approves everything at once.
     typer.echo(f"\nORCID iD     {orcid_id}")
     _show_profile(profile)
-    if isinstance(choice, _NewKey):
-        typer.echo(f"Key          {_NEW_KEYS[choice.key_type][0]}, saved in {root / 'keys'}")
-    else:
-        choice = choice.resolve()
-        typer.echo(f"Key          {choice}  {key_fingerprint(choice)}")  # checks it first
+    choice = _show_key("Key", root, choice)
     if not yes:
         typer.confirm("Use this ORCID record and key?", default=profile is not None, abort=True)
 
-    adopted = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # now that it's approved
+    key_path, key_id, stamped = _adopt_key(root, orcid_id, choice, no_passphrase)
+    _heading("Your Science Cove configuration")
+    _orcid_line(orcid_id, profile)
+    typer.echo(f"Key          {key_path}")
+    typer.echo(f"Fingerprint  {key_id}")
+    _key_timestamp(stamped)
+    _print_bio_instructions(config.key_history(root))
+
+
+@app.command("replace-key")
+def replace_key(
+    key: _KeyFile = None,
+    new_key: _NewKeyFlag = False,
+    new_security_key: _NewSecurityKeyFlag = False,
+    new_post_quantum_key: _NewPostQuantumKeyFlag = False,
+    since: Annotated[
+        str | None,
+        typer.Option(
+            metavar="TIME",
+            help="If the old key was lost or stolen: when, as far as you know, e.g. 2026-12-10 "
+            "or 2026-12-10T09:00:00Z (UTC). What it signed from then on won't count. "
+            "Default: now.",
+        ),
+    ] = None,
+    no_passphrase: _NoPassphrase = False,
+    yes: _Yes = False,
+) -> None:
+    """Replace your signing key, e.g. if it was lost or stolen, or to move to a security key.
+
+    What the old key signed and timestamped before it was replaced still counts. Your
+    ORCID bio then lists both keys, the old one marked replaced.
+    """
+    root = config.data_dir()
+    settings = config.load(root)
+    history = config.key_history(root)
+    if settings is None or not history:
+        raise ScienceCoveError("Not set up yet; run `sci-cove init`")
+    option = _key_option(key, new_key, new_security_key, new_post_quantum_key)
+    replaced_at = _since(since) if since is not None else None
+    choice = option if option is not None else _choose_key()
+
+    # Nothing is created or saved until the user approves everything at once.
+    old_id = fingerprint(history[0].public_key)
+    typer.echo(f"\nORCID iD     {settings.orcid}")
+    typer.echo(f"Old key      {old_id}, replaced {replaced_at or 'now'}")
+    choice = _show_key("New key", root, choice)
+    if isinstance(choice, Path) and key_fingerprint(choice) in {
+        fingerprint(k.public_key) for k in history
+    }:
+        raise ScienceCoveError(f"{choice} is a key you've used before; choose a new one")
+    replaced = {fingerprint(k.public_key): k.replaced for k in history}
+    when = replaced_at or _now()
+    at_risk = _late_works(root, "", {**replaced, old_id: when}, unfinalized=True)  # "": no key
+    if at_risk:
+        typer.echo(
+            "\nThese works were signed with your old key, and may not count once it's replaced:"
+            "\ntheir timestamps aren't finalized yet, or they were signed within 2 hours of"
+            f"\n{replaced_at or 'now'} or later."
+        )
+        for work in at_risk:
+            typer.echo(f"  {_safe(_tilde(work.paths[-1]))}")
+        if replaced_at is None:
+            typer.echo(
+                "Unless your key was lost or stolen, you could wait until `sci-cove status` shows"
+                "\nthem finalized, and replace it then."
+            )
+    if not yes:
+        typer.confirm("Replace your key?", default=not at_risk, abort=True)
+
+    key_path, key_id, stamped = _adopt_key(
+        root, settings.orcid, choice, no_passphrase, history[0], replaced_at
+    )
+    history = config.key_history(root)
+    _heading("Your new key")
+    typer.echo(f"Key          {key_path}")
+    typer.echo(f"Fingerprint  {key_id}")
+    _key_timestamp(stamped)
+    _print_bio_instructions(history)
+    replaced = {fingerprint(k.public_key): k.replaced for k in history}
+    late = _late_works(root, key_id, replaced)
+    if late:
+        typer.echo(
+            "Then sign these works again with your new key, as the old signatures can't count:"
+        )
+        for work in late:
+            typer.echo(f"  sci-cove sign {_safe(_for_shell(work.paths[-1]))}")
+    if len(late) < len(at_risk):
+        typer.echo(
+            "`sci-cove status` finalizes the other timestamps, and `sci-cove verify` then shows"
+            "\nwhether they count."
+        )
+
+
+def _key_option(
+    key: Path | None, new_key: bool, new_security_key: bool, new_post_quantum_key: bool
+) -> Path | _NewKey | None:
+    """The key the options ask for, or None to ask the user."""
+    if (key is not None) + new_key + new_security_key + new_post_quantum_key > 1:
+        raise ScienceCoveError(
+            "choose only one of --key, --new-key, --new-security-key and --new-post-quantum-key"
+        )
+    if key is not None:
+        return key
+    if new_security_key:
+        return _NewKey("ed25519-sk")
+    if new_post_quantum_key:
+        return _NewKey("mldsa44-ed25519")
+    return _NewKey("ed25519") if new_key else None
+
+
+def _show_key(label: str, root: Path, choice: Path | _NewKey) -> Path | _NewKey:
+    """Show the key about to be adopted, and return it, with a file's path resolved."""
+    if isinstance(choice, _NewKey):
+        typer.echo(f"{label:<13}{_NEW_KEYS[choice.key_type][0]}, saved in {root / 'keys'}")
+        return choice
+    choice = choice.resolve()
+    typer.echo(f"{label:<13}{choice}  {key_fingerprint(choice)}")  # checks it first
+    return choice
+
+
+def _since(text: str) -> str:
+    """``--since`` as a UTC time, e.g. 2026-12-10T09:00:00Z. A date alone means its start,
+    the earlier the safer."""
+    text = text.strip()
+    try:
+        moment: datetime | None = datetime.fromisoformat(text)
+    except ValueError:
+        moment = None
+    date_only = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text) is not None
+    if moment is None or (moment.tzinfo is None and not date_only):
+        raise ScienceCoveError(
+            f"--since {text!r} isn't a date or a UTC time; e.g. 2026-12-10 or 2026-12-10T09:00:00Z"
+        )
+    moment = moment.replace(tzinfo=moment.tzinfo or UTC).astimezone(UTC)
+    if moment > datetime.now(UTC):
+        raise ScienceCoveError(f"--since {text!r} is in the future")
+    return f"{moment:%Y-%m-%dT%H:%M:%SZ}"
+
+
+def _adopt_key(
+    root: Path,
+    orcid_id: str,
+    choice: Path | _NewKey,
+    no_passphrase: bool,
+    replacing: Key | None = None,
+    since: str | None = None,
+) -> tuple[Path, str, bool]:
+    """Make the key if it's new, sign and save its key statement, and point config.toml at
+    it. If ``replacing`` (the current key), that key's replaced time is recorded first:
+    ``since``, or else the new key's adoption. Returns the private key, its fingerprint,
+    and whether the key statement could be timestamped."""
+    adopted = _now()  # now that it's approved
+    while replacing is not None and adopted <= replacing.adopted:  # each key in its own second
+        time.sleep(0.1)
+        adopted = _now()
     folder = config.key_folder(root, adopted)
     created = isinstance(choice, _NewKey) and not folder.exists()  # only ever remove our own
     try:
@@ -196,15 +346,15 @@ def init(
         raise
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "key.pub").write_text(adopted_key.public_key + "\n", encoding="ascii")
+    if replacing is not None:  # read only once the new key's statement exists
+        config.set_replaced(config.key_folder(root, replacing.adopted), since)
     statement_file = folder / config.KEY_STATEMENT
     statement_file.write_bytes(key_statement_cove)  # written last: marks the key added
     config.save(root, config.Config(orcid_id, choice))
-    stamped = config.update_proofs(root)[statement_file] is not None
+    return choice, key_id, config.update_proof(statement_file) is not None
 
-    _heading("Your Science Cove configuration")
-    _orcid_line(orcid_id, profile)
-    typer.echo(f"Key          {choice}")
-    typer.echo(f"Fingerprint  {key_id}")
+
+def _key_timestamp(stamped: bool) -> None:
     timestamp = "pending (usually finalized within a few hours)" if stamped else "not yet"
     typer.echo(f"Timestamp    {timestamp}")
     if not stamped:
@@ -213,7 +363,6 @@ def init(
             " timestamped the next time proofs are updated.",
             err=True,
         )
-    _print_bio_instructions(config.key_history(root))
 
 
 def _ask_orcid(yes: bool) -> tuple[str, Profile | None]:
@@ -365,6 +514,12 @@ def status() -> None:
         waiting += when is None
 
     works_line, works_waiting, work_problems = _works_status(root)
+    replaced = {fingerprint(k.public_key): k.replaced for k in history}
+    work_problems += [
+        f"{_tilde(work.paths[-1])} was signed with a replaced key, too late to count; once "
+        "your ORCID bio lists your new key, sign it again"
+        for work in _late_works(root, current, replaced)
+    ]
     waiting += works_waiting
     problems += len(work_problems)
 
@@ -454,6 +609,11 @@ def _print_bio_instructions(keys: Sequence[Key]) -> None:
         "and set its visibility to Everyone. Then run `sci-cove status`, which verifies the\n"
         "setup was done correctly.\n"
     )
+    if len(keys) > 1:
+        typer.echo(
+            "Paste it in place of the list that's there now. Keep every key's line, including\n"
+            "replaced ones: verifiers need them to check what those keys signed.\n"
+        )
     typer.echo(gen_bio_key_text(keys))
 
 
@@ -523,11 +683,13 @@ def sign_command(
     previous = works.read_work(folder)
     new_name = cove_name(previous.file if previous else work.name, orcid)
     stored = next(iter(sorted(folder.glob(f"*.{orcid}.cove"))), folder / new_name)
-    stored_state = _state(stored, statement, current)
+    signed = previous.signed if previous else None
+    replaced = {fingerprint(k.public_key): k.replaced for k in history}
+    stored_state = _state(stored, statement, current, signed, replaced)
     if stored_state == "other" and not replace_signature:
         raise ScienceCoveError(_conflict(stored))
     beside = work.parent / cove_name(work.name, orcid)
-    beside_state = _state(beside, statement, current)
+    beside_state = _state(beside, statement, current, signed, replaced)
     if beside_state == "other" and _kept_in_store(root, beside):
         beside_state = "earlier"  # e.g. for the file before it was edited: safe to replace
     if beside_state == "other":
@@ -680,11 +842,17 @@ def _kept_in_store(root: Path, cove_file: Path) -> bool:
     return any(works.same_signature(k, data) and not works.further_along(data, k) for k in kept)
 
 
-def _state(cove_file: Path, statement: bytes, current_key: str) -> str:
+def _state(
+    cove_file: Path,
+    statement: bytes,
+    current_key: str,
+    signed: str | None,
+    replaced: Mapping[str, str | None],
+) -> str:
     """How ``cove_file`` relates to the record about to be signed: "missing"; "same" (that
     record, validly signed); "stale" (that record, but its signature doesn't verify, or it
-    was never timestamped and is by a key that's no longer current, so stamping it now
-    would be too late: either way it's signed again); or "other"."""
+    was made with a replaced key too late to count, ``_too_late``: either way it's signed
+    again); or "other". ``signed`` and ``replaced`` are as ``_too_late`` takes them."""
     try:
         cove = parse_cove(cove_file.read_bytes())
     except FileNotFoundError:
@@ -699,9 +867,68 @@ def _state(cove_file: Path, statement: bytes, current_key: str) -> str:
             return "stale"  # damaged or tampered with
     except ScienceCoveError:
         return "stale"
-    if cove.proof is None and fingerprint(signer_key) != fingerprint(current_key):
+    if _too_late(cove, signed, fingerprint(current_key), replaced):
         return "stale"
     return "same"
+
+
+_UNCERTAINTY = timedelta(hours=2)  # how far a Bitcoin block's time may be off, as verify allows
+
+
+def _too_late(
+    cove: Cove,
+    signed: str | None,
+    current: str,
+    replaced: Mapping[str, str | None],
+    *,
+    unfinalized: bool = False,
+) -> bool:
+    """Whether ``cove``, one of yours, was signed with a key other than the ``current`` one
+    too late to count, as far as can be told offline, so it should be signed again with the
+    current key: it was never timestamped, so a timestamp now would date it after the key
+    was replaced; or it was ``signed`` (the time in work.toml) less than 2 hours before the
+    key was replaced, or later. ``replaced``: your keys' replaced times, by fingerprint.
+
+    A pending one signed earlier is kept: its Bitcoin block may well be in time, and
+    replacing it would lose that date. `status` finalizes it, and verify judges it. With
+    ``unfinalized``, it counts as too late as well: for warning before replacing a key."""
+    try:
+        signer = fingerprint(signature_public_key(cove.signature))
+        finalized = cove.proof is not None and bool(bitcoin_blocks(cove.proof))
+    except ScienceCoveError:
+        return False  # damaged: dealt with elsewhere
+    if signer == current:
+        return False
+    if cove.proof is None or (unfinalized and not finalized):
+        return True
+    end = replaced.get(signer)
+    if end is None or signed is None:
+        return False
+    try:
+        return _utc(signed) > _utc(end) - _UNCERTAINTY
+    except ValueError:  # a damaged work.toml
+        return False
+
+
+def _utc(text: str) -> datetime:
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
+def _late_works(
+    root: Path, current: str, replaced: Mapping[str, str | None], *, unfinalized: bool = False
+) -> list[works.Work]:
+    """Your stored works whose .cove file is ``_too_late``, oldest first."""
+    late: list[works.Work] = []
+    for work in works.works(root):
+        for cove_file in sorted(work.folder.glob("*.cove")):
+            try:
+                cove = parse_cove(cove_file.read_bytes())
+            except (OSError, InvalidCoveError):
+                continue  # `status` reports it
+            if _too_late(cove, work.signed, current, replaced, unfinalized=unfinalized):
+                late.append(work)
+                break
+    return sorted(late, key=lambda work: work.signed)
 
 
 def _conflict(existing: Path) -> str:
@@ -731,9 +958,13 @@ def list_command(
     Works offline: "finalized" is what the timestamp proof claims; `sci-cove
     verify` checks it.
     """
+    root = config.data_dir()
+    history = config.key_history(root)
+    current = fingerprint(history[0].public_key) if history else None
+    replaced = {fingerprint(k.public_key): k.replaced for k in history}
     found = [
-        (path, work, *_work_state(work))
-        for work in works.works(config.data_dir())
+        (path, work, *_work_state(work, current, replaced))
+        for work in works.works(root)
         for path in work.paths
         if text is None or text in path
     ]
@@ -772,15 +1003,34 @@ def _tilde(path: str) -> str:
     return str("~" / Path(path).relative_to(home)) if Path(path).is_relative_to(home) else path
 
 
-def _work_state(work: works.Work) -> tuple[str, list[int]]:
-    """A stored work's timestamp state, from its .cove file, offline."""
+def _for_shell(path: str) -> str:
+    """``path`` quoted to paste into a shell: on Windows as cmd and PowerShell read it;
+    elsewhere as ``_tilde`` shows it, the ~ left unquoted so the shell still expands it."""
+    if os.name == "nt":
+        return subprocess.list2cmdline([path])
+    shown = _tilde(path)
+    home = "~" + os.sep
+    if shown.startswith(home):
+        return home + shlex.quote(shown.removeprefix(home))
+    return shlex.quote(shown)
+
+
+def _work_state(
+    work: works.Work, current: str | None, replaced: Mapping[str, str | None]
+) -> tuple[str, list[int]]:
+    """A stored work's timestamp state, from its .cove file, offline. ``current`` and
+    ``replaced``: your current key and your keys' replaced times, as ``_too_late`` takes
+    them (``current`` None if there are no keys)."""
     coves = sorted(work.folder.glob("*.cove"))
     if not coves:
         return "no .cove file", []
     try:
-        blocks = works.claimed_blocks(coves[0].read_bytes())
+        data = coves[0].read_bytes()
+        blocks = works.claimed_blocks(data)
     except (OSError, InvalidCoveError, TimestampError):
         return "damaged: `sci-cove status` says why", []
+    if current is not None and _too_late(parse_cove(data), work.signed, current, replaced):
+        return "signed with a replaced key, too late to count: sign it again", blocks or []
     if blocks is None:
         return "not timestamped yet: don't share yet", []
     if not blocks:
