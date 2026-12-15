@@ -151,6 +151,8 @@ Science Cove doesn't send your files or your private key.
 ## Future work
 
 - A web verifier at [sciencecove.org](https://sciencecove.org), so anyone can check a `.cove` file without installing anything.
+- Signing many files at once: sign a folder, such as a dataset, code or logs, with one `.cove` file over a list of the files' hashes. Anyone can then check a single file against the list.
+- Immediate timestamps: add an [RFC 3161](https://www.rfc-editor.org/rfc/rfc3161) timestamp from one or two timestamp authorities, giving an exact time straight away, alongside the OpenTimestamps one that's final a few hours later.
 - Anonymous commitments: publish a paper or review anonymously with a single hash of the file, your ORCID iD and a secret only you know. It's timestamped but doesn't reveal you. Later, you reveal the secret, and anyone can check that the hash names you. This could make double-anonymous review possible in [publish, review, curate](https://elifesciences.org/inside-elife/14e77604/elife-s-new-model-introducing-reviewed-preprints) publishing, where papers are posted publicly before they're reviewed.
 - Ring signatures: let authors reply to reviews anonymously, in a way that shows the reply came from one of the paper's authors, like OpenReview's anonymous replies but checkable without relying on one website's database.
 - `sci-cove publish`: upload a file and its `.cove` files to Zenodo in one step.
