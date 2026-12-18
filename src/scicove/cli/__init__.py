@@ -50,7 +50,16 @@ from scicove.orcid import (
     gen_bio_key_text,
     parse_orcid,
 )
-from scicove.records import InvalidRecordError, Record, file_sha256, make_record, parse_record
+from scicove.records import (
+    CONTENT_DOI,
+    IN_REPLY_TO_DOI,
+    InvalidRecordError,
+    Record,
+    file_sha256,
+    make_record,
+    parse_doi,
+    parse_record,
+)
 from scicove.signing import KEY_NAMESPACE, WORK_NAMESPACE, sign, signature_public_key, verify
 from scicove.timestamps import (
     Block,
@@ -663,12 +672,31 @@ def sign_command(
             help="The work this replies to, e.g. the paper a review is of: its file or SHA-256.",
         ),
     ] = None,
+    in_reply_to_doi: Annotated[
+        str | None,
+        typer.Option(
+            "--in-reply-to-doi",
+            metavar="DOI",
+            help="The DOI of the work this replies to, so readers can find it: bare, as "
+            "doi:10.…, or as a doi.org link. Verifiers show it but can't check it.",
+        ),
+    ] = None,
+    content_doi: Annotated[
+        str | None,
+        typer.Option(
+            "--content-doi",
+            metavar="DOI",
+            help="The DOI this file will be published under, if you have it already, e.g. one "
+            "reserved on Zenodo: bare, as doi:10.…, or as a doi.org link. Verifiers show it but "
+            "can't check it.",
+        ),
+    ] = None,
     replace_signature: Annotated[
         bool,
         typer.Option(
             "--replace",
             help="Sign again if you already signed this file differently, e.g. with another "
-            "--in-reply-to, replacing that signature.",
+            "--in-reply-to or DOI, replacing that signature.",
         ),
     ] = False,
     wait: Annotated[
@@ -700,11 +728,14 @@ def sign_command(
     if work.suffix == ".cove":
         raise ScienceCoveError(f"{work} is a .cove file; sign the work it's for")
     reply = _reply_sha256(in_reply_to) if in_reply_to is not None else None
+    given = {CONTENT_DOI: content_doi, IN_REPLY_TO_DOI: in_reply_to_doi}
+    hints = tuple((name, parse_doi(doi)) for name, doi in sorted(given.items()) if doi is not None)
     _check_bio(orcid, current)
 
     # What's there already: in the store (one .cove file per iD), and next to the file.
     sha256 = file_sha256(work)
-    statement = make_record(Record(orcid, sha256, reply))
+    asked = Record(orcid, sha256, reply, hints)
+    statement = make_record(asked)
     folder = works.works_dir(root) / sha256
     previous = works.read_work(folder)
     new_name = cove_name(previous.file if previous else work.name, orcid)
@@ -713,7 +744,7 @@ def sign_command(
     replaced = {fingerprint(k.public_key): k.replaced for k in history}
     stored_state = _state(stored, statement, current, signed, replaced)
     if stored_state == "other" and not replace_signature:
-        raise ScienceCoveError(_conflict(stored))
+        raise ScienceCoveError(_conflict(stored, asked))
     beside = work.parent / cove_name(work.name, orcid)
     beside_state = _state(beside, statement, current, signed, replaced)
     if beside_state == "other" and _kept_in_store(root, beside):
@@ -963,14 +994,18 @@ def _late_works(
     return sorted(late, key=lambda work: work.signed)
 
 
-def _conflict(existing: Path) -> str:
-    """Why the stored .cove file ``existing`` stops this file being signed as asked."""
+def _conflict(existing: Path, asked: Record) -> str:
+    """Why the stored .cove file ``existing`` stops this file being signed as ``asked``."""
     try:
         record = parse_record(parse_cove(existing.read_bytes()).statement)
     except (OSError, InvalidCoveError, InvalidRecordError):
         return f"{existing} is unreadable or damaged; add --replace to sign again"
     reply = record.in_reply_to_sha256
-    was = f"as a reply to {reply[:12]}…" if reply else "without --in-reply-to"
+    if reply != asked.in_reply_to_sha256:
+        was = f"as a reply to {reply[:12]}…" if reply else "without --in-reply-to"
+    else:
+        said = ", ".join(f"{name} {value}" for name, value in record.hints)
+        was = f"with {said}" if said else "without a DOI"
     return f"you already signed this file {was}; to sign it as asked instead, add --replace"
 
 
@@ -1112,6 +1147,14 @@ def verify_command(
         if len(checked) > 1:
             counts = Counter(one.report.result for one in checked)
             typer.echo(", ".join(f"{n} {result}" for result, n in counts.items()) + ".")
+
+    if any(one.report.newer for one in checked):  # stderr, so --json output stays clean
+        typer.echo(
+            f"Some .cove files are a newer version than sci-cove {__version__} reads. To check "
+            "them, upgrade sci-cove: uv tool upgrade sci-cove (or pipx upgrade sci-cove, or "
+            "pip install -U sci-cove).",
+            err=True,
+        )
 
     results = {one.report.result for one in checked}
     if Result.INVALID in results:
@@ -1296,6 +1339,8 @@ def _as_json(checked: Sequence[_Checked], problems: Sequence[str]) -> dict[str, 
                 "name": one.bio.name if one.bio else None,
                 "content_sha256": record.content_sha256 if record else None,
                 "in_reply_to_sha256": record.in_reply_to_sha256 if record else None,
+                # What the signer says (e.g. DOIs), unchecked; unknown hints included.
+                "hints": dict(record.hints) if record else None,
                 "key_fingerprint": fingerprint(key) if key else None,
                 "key_type": key.split()[0] if key else None,
                 # A block's time: accurate to about 2 hours, not the moment of signing.

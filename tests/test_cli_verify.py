@@ -131,6 +131,17 @@ def test_invalid_says_why(folder: Path) -> None:
     assert "isn't the one signed" in result.output
 
 
+def test_a_newer_record_version_suggests_upgrading(folder: Path) -> None:
+    cove = parse_cove((folder / PAPER_COVE).read_bytes())
+    newer = cove.statement.replace(b"record: 1", b"record: 2")
+    (folder / PAPER_COVE).write_bytes(make_cove(Cove(newer, cove.signature, cove.proof)))
+    for args in ((folder / "paper.txt",), ("--json", folder / "paper.txt")):
+        result = run(*args)
+        assert result.exit_code == 3, result.output  # no verdict, never "invalid"
+        assert "upgrade sci-cove: uv tool upgrade sci-cove" in result.stderr
+    assert json.loads(result.stdout)  # the suggestion stays out of the JSON
+
+
 def test_pending(folder: Path) -> None:
     cove = parse_cove((folder / PAPER_COVE).read_bytes())
     (folder / PAPER_COVE).write_bytes(make_cove(Cove(cove.statement, cove.signature)))
@@ -237,6 +248,7 @@ def test_json_facts(folder: Path) -> None:
     assert paper["content_sha256"] == file_sha256(folder / "paper.txt")
     assert paper["in_reply_to_sha256"] is None
     assert review["in_reply_to_sha256"] == paper["content_sha256"]
+    assert paper["hints"] == review["hints"] == {}
     assert paper["key_fingerprint"] == key_of(folder / PAPER_COVE)
     assert (paper["key_type"], review["key_type"]) == ("ssh-ed25519", "ssh-mldsa44-ed25519")
     assert paper["bitcoin_block_time"] == "2026-12-10T00:08:18Z"
