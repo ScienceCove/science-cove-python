@@ -16,7 +16,13 @@ from scicove.cove import Cove, InvalidCoveError, parse_cove, timestamped_data
 from scicove.errors import ScienceCoveError
 from scicove.keys import fingerprint
 from scicove.orcid import UNREADABLE
-from scicove.records import InvalidRecordError, Record, parse_record
+from scicove.records import (
+    KNOWN_HINTS,
+    InvalidRecordError,
+    NewerRecordError,
+    Record,
+    parse_record,
+)
 from scicove.signing import WORK_NAMESPACE, signature_public_key
 from scicove.timestamps import (
     Block,
@@ -84,6 +90,7 @@ class Report:
     checks: tuple[Check, ...]
     public_key: str | None = None
     block: Block | None = None
+    newer: bool = False  # the record is a newer version than this code reads
 
     @property
     def result(self) -> Result:
@@ -119,6 +126,10 @@ def verify(
     try:
         parsed = parse_cove(cove)
         record = parse_record(parsed.statement)
+    except NewerRecordError as e:  # not invalid: a newer verifier may read it
+        unread = Check("file", Outcome.UNKNOWN, f"Couldn't read the record: {e}.")
+        skipped = [Check(name, Outcome.SKIPPED, "Not checked.") for name in _LATER_CHECKS]
+        return Report(None, None, (unread, *skipped), newer=True)
     except (InvalidCoveError, InvalidRecordError) as e:
         failed = Check("file", Outcome.FAIL, f"Not a valid .cove file for a work: {e}.")
         skipped = [Check(name, Outcome.SKIPPED, "Not checked.") for name in _LATER_CHECKS]
@@ -139,6 +150,7 @@ def _file(content_sha256: str, record: Record) -> Check:
     details: tuple[str, ...] = ()
     if record.in_reply_to_sha256:
         details = (f"Replies to the file with SHA-256 {_short(record.in_reply_to_sha256)}",)
+    details += tuple(_hint(name, value) for name, value in record.hints)
     if content_sha256 != record.content_sha256:
         summary = (
             f"The file (SHA-256 {_short(content_sha256)}) isn't the one signed "
@@ -147,6 +159,16 @@ def _file(content_sha256: str, record: Record) -> Check:
         return Check("file", Outcome.FAIL, summary, details)
     summary = f"The file matches the record (SHA-256 {_short(content_sha256)})."
     return Check("file", Outcome.PASS, summary, details)
+
+
+def _hint(name: str, value: str) -> str:
+    """A hint as the file check's evidence: what the signer says, never checked."""
+    rule = KNOWN_HINTS.get(name)
+    if rule is None:
+        return f"Unrecognised hint {name}: {value} (ignored; a newer sci-cove may know it)."
+    if not rule.accepts(value):
+        return f"The signer gives {name} {value}, which isn't a valid {rule.kind} (ignored)."
+    return f"The signer says {name}: {value} (not checked)."
 
 
 def _signature(cove: Cove) -> tuple[Check, str | None]:

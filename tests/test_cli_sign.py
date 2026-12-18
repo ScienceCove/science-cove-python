@@ -185,6 +185,50 @@ def test_replace_corrects_a_reply(
     assert record.in_reply_to_sha256 == file_sha256(paper)
 
 
+def test_dois(signer: dict[str, str | None], paper: Path, tmp_path: Path) -> None:
+    """DOIs go in the record as hints, lowercase and sorted; verify shows them unchecked."""
+    review = tmp_path / "review.txt"
+    review.write_text("A review of the paper.\n")
+    doi = "https://doi.org/10.64898/2026.12.12.773582"
+    args = ("--in-reply-to", paper, "--in-reply-to-doi", doi, "--content-doi", "10.5281/Zenodo.1")
+    result = sign(review, *args)
+    assert result.exit_code == 0, result.output
+    beside = tmp_path / f"review.txt.{ORCID}.cove"
+    record = parse_record(parse_cove(beside.read_bytes()).statement)
+    assert record.hints == (
+        ("content-doi", "10.5281/zenodo.1"),
+        ("in-reply-to-doi", "10.64898/2026.12.12.773582"),
+    )
+    report = verify(file_sha256(review), beside.read_bytes(), Bio(signer, "Josiah Carberry"), {})
+    outcomes = [c.outcome for c in report.checks]
+    assert outcomes == [Outcome.PASS, Outcome.PASS, Outcome.PASS, Outcome.PENDING]
+    assert (
+        "The signer says content-doi: 10.5281/zenodo.1 (not checked)." in report.checks[0].details
+    )
+    assert sign(review, *args).output.startswith("Already signed on ")  # the same DOIs
+
+    result = sign(review, "--in-reply-to", paper)  # the same reply, without the DOIs
+    assert result.exit_code == 1
+    assert "you already signed this file with content-doi 10.5281/zenodo.1, in-reply-to-doi" in str(
+        result.exception
+    )
+    assert sign(review, "--in-reply-to", paper, "--replace").exit_code == 0
+    assert parse_record(parse_cove(beside.read_bytes()).statement).hints == ()
+    result = sign(review, "--in-reply-to", paper, "--content-doi", "10.5281/zenodo.2")
+    assert "you already signed this file without a DOI" in str(result.exception)
+
+
+@pytest.mark.parametrize("option", ["--in-reply-to-doi", "--content-doi"])
+@pytest.mark.parametrize(
+    "doi", ["zenodo.123", "10.5281/zenodo 123", "https://zenodo.org/records/1"]
+)
+def test_bad_doi(signer: dict[str, str | None], paper: Path, option: str, doi: str) -> None:
+    result = sign(paper, option, doi)
+    assert result.exit_code == 1
+    assert "isn't a DOI" in str(result.exception)
+    assert not (paper.parent / f"paper.pdf.{ORCID}.cove").exists()
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [

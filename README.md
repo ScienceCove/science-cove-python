@@ -91,7 +91,8 @@ For the latest development version, from GitHub (needs [Git](https://git-scm.com
    This writes `paper.pdf.<ORCID>.cove` next to your paper. That `.cove` file holds your signature and its timestamp, and it names your ORCID iD.
    - Sign the final bytes. For a LaTeX paper, sign the PDF you downloaded (for example from Overleaf): recompiling makes a different file.
    - Each co-author signs the same file with their own key.
-   - For a review, name the paper it reviews: `sci-cove sign review.pdf --in-reply-to paper.pdf`.
+   - For a review, name the paper it reviews: `sci-cove sign review.pdf --in-reply-to paper.pdf`. Add the paper's DOI, `--in-reply-to-doi 10.64898/…`, so readers can find it even when the copy they download differs from the one you reviewed.
+   - If you already have the DOI your file will be published under, such as one reserved on Zenodo, add `--content-doi 10.5281/zenodo.…`. Verifiers show these DOIs as what you said; they can't check them.
 
 3. **Wait for the timestamp before publishing.** A new timestamp is pending and is usually final within 1 to 3 hours. Run `sci-cove status` later to finalize it, or sign with `--wait` to wait for it. You can email a pending `.cove` file meanwhile, but don't publish or permanently host it until it's final.
 

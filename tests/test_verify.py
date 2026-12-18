@@ -68,6 +68,37 @@ def test_a_reply_by_a_post_quantum_key() -> None:
     assert replies in check(report, "file").details
 
 
+def test_hints_are_shown_never_checked() -> None:
+    """What the signer says (e.g. DOIs) goes with the file check's evidence, and no hint,
+    known or not, well-formed or not, makes the file check fail."""
+    paper = parse_cove(PAPER_COVE)
+    hints = b"content-doi: 10.5281/zenodo.123\nin-reply-to-doi: Not a DOI\nzz-future: x y\n"
+    report = verify(
+        file_sha256(PAPER), make_cove(Cove(paper.statement + hints, paper.signature)), BIO, {}
+    )
+    file = check(report, "file")
+    assert file.outcome == Outcome.PASS
+    assert file.details == (
+        "The signer says content-doi: 10.5281/zenodo.123 (not checked).",
+        "The signer gives in-reply-to-doi Not a DOI, which isn't a valid DOI (ignored).",
+        "Unrecognised hint zz-future: x y (ignored; a newer sci-cove may know it).",
+    )
+    assert report.record is not None
+    assert report.record.hint("content-doi") == "10.5281/zenodo.123"
+    assert check(report, "signature").outcome == Outcome.FAIL  # the record was changed
+
+
+def test_a_newer_record_version_is_unreadable_not_invalid() -> None:
+    paper = parse_cove(PAPER_COVE)
+    newer = paper.statement.replace(b"record: 1", b"record: 2")
+    report = verify(file_sha256(PAPER), make_cove(Cove(newer, paper.signature)), BIO, {})
+    assert report.result == Result.UNKNOWN
+    assert report.newer
+    assert check(report, "file").outcome == Outcome.UNKNOWN
+    assert "version 2 record" in check(report, "file").summary
+    assert not verify(file_sha256(PAPER), PAPER_COVE, BIO, {}).newer
+
+
 def test_pending_until_confirmed(unconfirmed: Callable[[bytes], bytes]) -> None:
     report = verify(file_sha256(PAPER), unconfirmed(PAPER_COVE), BIO, {})
     timestamp = check(report, "timestamp")
